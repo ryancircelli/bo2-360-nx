@@ -6,6 +6,7 @@ add_executable(codegen_branch_tests
     codegen/stack_access_test.cpp
     codegen/function_boundary_test.cpp
     codegen/store_order_test.cpp
+    codegen/jump_thunk_millicode_test.cpp
 )
 
 target_include_directories(codegen_branch_tests PRIVATE
