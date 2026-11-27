@@ -46,6 +46,7 @@ Changes hand-ported into `sdk/` after v0.10.0 from the upstream ReXGlue SDK (BSD
 | ReXGlue SDK `4dd9c9c` | Recompiled module found through the game partition path | `sdk/src/system/kernel_state.cpp` |
 | ReXGlue SDK `5b8e119` | Raw physical view stays read-write when an alias page is protected | `sdk/src/system/xmemory.cpp` |
 | Xenia Canary `057f66e57` | XMABlockWhileInUse waits on the context lock | `sdk/src/kernel/xboxkrnl/xboxkrnl_audio_xma.cpp` |
+| ReXGlue SDK PR 531 `44322407` (Drew Atz; open upstream) | Compared only: its single-object SignalAndWait / set-reset fixes were already here; the multi-object queued wait is our own, after the same idea | `sdk/src/core/threading_posix.cpp`, `sdk/tests/unit/core/thread_wait_test.cpp` |
 
 ## Libraries
 
