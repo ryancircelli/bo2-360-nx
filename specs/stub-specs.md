@@ -113,3 +113,7 @@ Full list with current macros: /tmp/bo2/stub-noref-research/noref_imported.tsv.
 - xenia-canary issues #920 and #754 and PR #547 (search snippets): EtxProducerRegister/XamXStudioRequest are needed only for Kinect titles. Taken: ideas.
 - Microsoft public docs (WDK IoCheckShareAccess/IoCompleteRequest, Win32 WriteFileGather, Winsock WSARecv/WSASend/getpeername, WinHTTP): behaviour from memory of the public pages, no page fetched this session. Taken: spec.
 - Not read on purpose: forum threads that quote the console SDK's own headers and samples (se7ensins, the heltindev issue). That is leaked SDK text, which this project does not use.
+
+## Round 2
+
+The ~2,070 exports no game of ours imports are specified in specs/stub-specs-round2.md (grouped by owning stream, specified rows first, then one rule per family).
