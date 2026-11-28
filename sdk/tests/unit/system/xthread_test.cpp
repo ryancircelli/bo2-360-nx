@@ -458,6 +458,7 @@ TEST_CASE("An exited thread is freed once the next thread exits", "[runtime][thr
         new rex::system::XHostThread(ks, 128 * 1024, 0, []() { return 0; }));
     REQUIRE(t->Create() == X_STATUS_SUCCESS);
     REQUIRE(t->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+    t->ReleaseHandle();  // the creator closes its handle, as a game's CloseHandle does
     return t->thread_id();
   };
   uint32_t first = run_one();
