@@ -690,6 +690,9 @@ def g_save(a, G):
     t_from = G.t0
     if a.route_file and _condition.load(a.route_file):   # condition route: drive its navigation to verified gameplay, then save there
         recipe = _condition.load(a.route_file)
+        # a save point only needs live in-control gameplay (HUD state + camera answers), not the one-off story cards (fallout3: the
+        # 'one year later' card flashes by and was missed, which hung the save run in the nursery for 45 min)
+        _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
         run = _condition.Runner(G, recipe, a.out, _driving)
         try:
             run.command('timescale %g' % (a.ff or 1))
