@@ -16,7 +16,7 @@
 #include "bo2zm_perf_log.h"
 #include <rex/graphics/swap_hook.h>
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 
 #include <fmt/format.h>
 
@@ -134,7 +134,7 @@ class Log {
     previous_t_ = t;
     have_previous_ = true;
 
-    if (!loading_done_ && bo2zm::cheats::InMatch()) {
+    if (!loading_done_ && bo2zm::match::InMatch()) {
       loading_done_ = true;
       events_.emplace_back(t, "loading_done");
     }

@@ -38,9 +38,8 @@ set(BO2ZM_SOURCES
     # The sound system's wait for a zone's sound banks, with a shorter sleep.
     ${BO2ZM_ROOT}/src/bo2zm_sound_waits.cpp
     ${BO2ZM_ROOT}/src/bo2zm_commands.cpp
-    ${BO2ZM_ROOT}/src/bo2zm_cheats.cpp
-    ${BO2ZM_ROOT}/src/bo2zm_cheat_sync.cpp
-    ${BO2ZM_ROOT}/src/bo2zm_player_projection.cpp
+    ${BO2ZM_ROOT}/src/bo2zm_match.cpp
+    ${BO2ZM_ROOT}/src/bo2zm_mod_menu_sync.cpp
     ${BO2ZM_ROOT}/src/bo2zm_dvars.cpp
     ${BO2ZM_ROOT}/src/bo2zm_extras.cpp
     ${BO2ZM_ROOT}/src/bo2zm_name.cpp
@@ -346,9 +345,6 @@ endif()
 # -ffp-contract=fast) must not fuse a product into a later add there (games/bo2/src/bo2zm_native_limiter.cpp).
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(${BO2ZM_ROOT}/src/bo2zm_native_limiter.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-endif()
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(${BO2ZM_ROOT}/src/bo2zm_player_projection.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 # Switch test build: the native renderer's ring thread's memcpy, memmove, memset and memcmp calls by call site in the

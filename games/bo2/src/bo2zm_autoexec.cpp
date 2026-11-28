@@ -33,7 +33,7 @@
 #include "bo2zm_output_volume.h"
 #include "bo2zm_benchmark.h"
 #include "bo2zm_bots.h"
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_controllers.h"
 #include "bo2zm_dlc.h"
 #include "bo2zm_dvars.h"
@@ -252,7 +252,7 @@ void ApplyStreamingRate() {
   }
   static const int32_t usual = rex::cvar::Query<int32_t>("switch_io_ipak_mb_s");
   static int applied = -1;
-  const int playing = bo2zm::cheats::InMatch() ? 1 : 0;
+  const int playing = bo2zm::match::InMatch() ? 1 : 0;
   const int32_t desired = playing && in_match > 0 ? in_match : usual;
   if (desired == applied) {
     return;
@@ -337,7 +337,7 @@ REX_HOOK_RAW(sub_8240F058) {
   bo2zm::preset::EveryFrame(ctx, base);
   bo2zm::extras::EveryFrame(ctx, base);
   bo2zm::name::EveryFrame(ctx, base);
-  bo2zm::cheats::EveryFrame(ctx, base);
+  bo2zm::match::EveryFrame(ctx, base);
   bo2zm::controllers::EveryFrame();
   bo2zm::dlc::EveryFrame(ctx, base);
   bo2zm::ui::EveryFrame(ctx, base);

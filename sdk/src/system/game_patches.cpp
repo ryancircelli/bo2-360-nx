@@ -261,8 +261,26 @@ bool Committed(memory::Memory* mem, uint32_t addr, size_t size) {
   return true;
 }
 
-void WriteAll(memory::Memory* mem, const Patch& p) {
-  for (const auto& w : p.writes) std::memcpy(mem->TranslateVirtual(w.address), w.bytes.data(), w.bytes.size());
+// Copies bytes to guest memory. A built-in code patch's code bytes are compiled in (its flag switches them) and the
+// guest code pages may be read-only, so only its data bytes are written.
+void WriteBytes(const Live& l, uint32_t address, const uint8_t* bytes, size_t size) {
+  auto& s = S();
+  uint8_t* to = s.memory->TranslateVirtual(address);
+  if (!l.flag) {
+    std::memcpy(to, bytes, size);
+    return;
+  }
+  const auto& code = s.modules[l.module].code;
+  for (size_t i = 0; i < size; ++i) {
+    const uint32_t a = address + uint32_t(i);
+    bool in_code = false;
+    for (const auto& r : code) in_code |= a >= r.begin && a < r.end;
+    if (!in_code) to[i] = bytes[i];
+  }
+}
+
+void WriteAll(const Live& l) {
+  for (const auto& w : l.patch->writes) WriteBytes(l, w.address, w.bytes.data(), w.bytes.size());
 }
 
 bool Apply(Live& l, bool on, std::string* why) {
@@ -284,15 +302,15 @@ bool Apply(Live& l, bool on, std::string* why) {
       const uint8_t* p = s.memory->TranslateVirtual(w.address);
       l.saved.emplace_back(p, p + w.bytes.size());
     }
-    WriteAll(s.memory, *l.patch);
+    WriteAll(l);
   } else {
     for (size_t i = l.patch->writes.size(); i-- > 0;) {
       const auto& w = l.patch->writes[i];
-      std::memcpy(s.memory->TranslateVirtual(w.address), l.saved[i].data(), l.saved[i].size());
+      WriteBytes(l, w.address, l.saved[i].data(), l.saved[i].size());
     }
     // shortcut: overlapping patches are re-written over the restored bytes, their own saved bytes are kept.
     for (const auto& other : s.live) {
-      if (other.get() != &l && other->on) WriteAll(s.memory, *other->patch);
+      if (other.get() != &l && other->on) WriteAll(*other);
     }
   }
   if (l.flag) l.flag->store(on, std::memory_order_release);

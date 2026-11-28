@@ -36,7 +36,7 @@
   "BO2ZM_TEST_BUTTONS_P3": "wait_log picked 300, 4:a",
   "BO2ZM_TEST_BUTTONS_P4": "wait_log picked 300, 6:a",
   "BO2ZM_BENCHMARK_S": "40",
-  "BO2ZM_TEST_CHEATS": "1:bo2zm_cheats on|2:bo2zm_zm_nospawn 1"
+  "BO2ZM_TEST_NO_SPAWNS": "true"
  },
  "renderer_route": {
   "metal": {

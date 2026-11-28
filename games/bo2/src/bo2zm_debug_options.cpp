@@ -58,7 +58,7 @@
 //
 // MARK LOCATION (saved, off by default, and only with DEBUG on): the pause menu in a match gets MARK LOCATION at the
 // top (menus.lua). It runs bo2zm_mark_here and closes the pause menu: the log and logs/marks.txt get the map, the
-// round, where the player stands and looks (bo2zm::cheats::PlayerSpot), the preset and the cores, with the
+// round, where the player stands and looks (bo2zm::match::PlayerSpot), the preset and the cores, with the
 // bo2zm_test_spot line a test toml takes to stand there again; four screenshots follow, then "LOCATION N SAVED" at the
 // top of the screen.
 
@@ -82,7 +82,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_preset.h"
 #include "bo2zm_settings.h"
 #include "bo2zm_switch.h"
@@ -449,8 +449,8 @@ std::string Stamp() {
 // command, so the four screenshots, 0.7 to 1.6 s later, show the scene without it, 0.3 s apart to catch what blinks.
 // The banner comes after them, so it is in none.
 void SaveLocation() {
-  bo2zm::cheats::Spot spot;
-  if (!bo2zm::cheats::PlayerSpot(spot)) {
+  bo2zm::match::Spot spot;
+  if (!bo2zm::match::PlayerSpot(spot)) {
     REXLOG_INFO("[mark] MARK LOCATION: not in a match");
     return;
   }
@@ -461,7 +461,7 @@ void SaveLocation() {
   const std::string text = fmt::format(
       "LOCATION {}: {} ({}), round {}, feet {:.1f} {:.1f} {:.1f}, camera {:.1f} {:.1f} {:.1f}, looking pitch {:.1f} "
       "yaw {:.1f} roll {:.1f}; preset {}, {} cores, debug {}, build {}, log {}; screenshots captures/{}_1.png to _4.png",
-      g_locations, location.empty() ? "?" : location, map, bo2zm::cheats::CurrentRound(), spot.feet[0], spot.feet[1],
+      g_locations, location.empty() ? "?" : location, map, bo2zm::match::CurrentRound(), spot.feet[0], spot.feet[1],
       spot.feet[2], spot.camera[0], spot.camera[1], spot.camera[2], spot.angles[0], spot.angles[1], spot.angles[2],
       bo2zm::preset::PresetLabel(), bo2zm::CoresInUse(), On() ? "on" : "off", bo2zm::BuildId(),
       rex::CurrentLogFile().filename().string(), label);
@@ -646,7 +646,7 @@ bool bo2zm::debug::RunCommand(std::string_view name, std::string_view argument) 
     ++g_marks;
     const std::string label = "mark_" + Stamp();
     REXLOG_INFO("[debug] ===== MARK {}: the player marked this moment (round {}); screenshot captures/{}.png =====",
-                g_marks, bo2zm::cheats::CurrentRound(), label);
+                g_marks, bo2zm::match::CurrentRound(), label);
     bo2zm::capture::RequestCapture(label);
     return true;
   }

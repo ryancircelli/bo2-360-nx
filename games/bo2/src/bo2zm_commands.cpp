@@ -4,14 +4,8 @@
 //   bo2zm_gfx_<option> <level|index>              one graphics option; the preset becomes custom (bo2zm_preset.cpp)
 //   bo2zm_profile <0-10>, bo2zm_profile_on <0|1|2>, bo2zm_profile_map <map> <game type> <start location>
 //                                                 map profiles: the Graphics menu's and the loading screen's
-//   bo2zm_fps <0|1>, bo2zm_god <0|1>, ...         the Extras menu's settings (bo2zm_extras.cpp)
-//   bo2zm_player <controller 0-3> <bo2zm_command> personal settings/actions for an active local controller
-//   bo2zm_hold <dvar> <value>, bo2zm_release <dvar> <value>, bo2zm_reset_cheats
-//                                                 the Extras menu's built-in cheats (bo2zm_cheats.cpp)
-//   bo2zm_powerup, bo2zm_perk, bo2zm_remove_perks, bo2zm_kill_zombies, bo2zm_max_points, ...
-//                                                 the cheat pages' actions (bo2zm_cheats.cpp)
-//   bo2zm_give_weapon <name>, bo2zm_pap_weapon, bo2zm_doors <open|close>, bo2zm_power <on|off>,
-//   bo2zm_debris <remove|restore>                 the WEAPONS and DOORS + POWER pages (bo2zm_cheats.cpp)
+//   bo2zm_fps <0|1>, bo2zm_vsync <0|1>, ...       the Extras menu's settings (bo2zm_extras.cpp)
+//   bo2zm_player <controller 0-3> <bo2zm_command> a setting from an active local controller's menu
 //   bo2zm_edit_name                               EDIT USERNAME's text input (bo2zm_name.cpp)
 //   bo2zm_online <host|join|cancel|off>           internet play from the home menu (bo2zm_online.cpp)
 //   bo2zm_update <check|cancel|install>           the home screen's CHECK FOR UPDATES (bo2zm_updates.cpp)
@@ -34,7 +28,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_controllers.h"
 #include "bo2zm_bots.h"
 #include "bo2zm_credits.h"
@@ -72,7 +66,7 @@ bool RunPlayerScoped(std::string_view argument) {
   while (!value.empty() && IsSpace(value.front())) value.remove_prefix(1);
   while (!value.empty() && IsSpace(value.back())) value.remove_suffix(1);
   if (!name.starts_with(kPrefix) || name == "bo2zm_player") return true;
-  const int local = bo2zm::cheats::LocalPlayerForController(controller);
+  const int local = bo2zm::match::LocalPlayerForController(controller);
   if (local < 0 || local >= 4) {
     REXLOG_WARN("[commands] controller {} has no active local player", controller);
     return true;
