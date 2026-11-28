@@ -267,7 +267,13 @@ void WriteBytes(const Live& l, uint32_t address, const uint8_t* bytes, size_t si
   auto& s = S();
   uint8_t* to = s.memory->TranslateVirtual(address);
   if (!l.flag) {
+    // Data such as .rdata constants can sit on read-only pages: open them for the copy like canary does.
+    // shortcut: the first page's protection is restored over the whole range, fine while writes stay in one section.
+    auto* heap = s.memory->LookupHeap(address);
+    uint32_t old = 0;
+    const bool opened = heap && heap->Protect(address, uint32_t(size), memory::kMemoryProtectRead | memory::kMemoryProtectWrite, &old);
     std::memcpy(to, bytes, size);
+    if (opened) heap->Protect(address, uint32_t(size), old);
     return;
   }
   const auto& code = s.modules[l.module].code;
