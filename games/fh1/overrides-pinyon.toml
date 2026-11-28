@@ -7,6 +7,10 @@ longjmp_address = 0x82A81950
 cr_as_local = true
 ctr_as_local = true
 xer_as_local = true
+# r14-r31/f14-f31/v14-v31/v64-v127 as C++ locals. The generator's read-before-write audit marks the 14
+# functions that need them in ctx (share_registers) itself. Bench 3 vs 3: CPU work per 1000 draws
+# 222.4 -> 169.8 (+31%, se 12%), about 18% fewer instructions per frame (registers-as-locals REPORT).
+non_volatile_as_local = true
 [functions]
 "0x824516D0" = { size = 36 }
 "0x824705E0" = { size = 16 }
