@@ -54,6 +54,28 @@ std::vector<uint32_t> tailBranchTargets(const CodegenContext& ctx) {
 /// function or is a call. A call to a function that never returns lets the body walk run on into the
 /// next function; the pointer is the only mark of where that function starts (this replaced the
 /// "lis+addi" rows of tools/codegen_gaps.py).
+/// True if a b/bc in [base, end) goes from one side of `split` to the other.
+bool branchCrosses(const BinaryView& bin, uint32_t base, uint32_t end, uint32_t split) {
+  using rex::memory::load_and_swap;
+  for (uint32_t a = base; a < end; a += 4) {
+    const uint8_t* p = bin.translate(a);
+    if (!p)
+      return true;
+    const uint32_t w = load_and_swap<uint32_t>(p);
+    int32_t d;
+    if ((w >> 26) == 18 && !(w & 1))
+      d = static_cast<int32_t>(w << 6) >> 6 & ~3;
+    else if ((w >> 26) == 16)
+      d = static_cast<int16_t>(w & 0xFFFC);
+    else
+      continue;
+    const uint32_t t = (w & 2) ? static_cast<uint32_t>(d) : a + d;
+    if (t >= base && t < end && ((a < split) != (t < split)))
+      return true;
+  }
+  return false;
+}
+
 std::vector<uint32_t> pointerEntries(const CodegenContext& ctx) {
   using rex::memory::load_and_swap;
   const BinaryView& bin = ctx.binary();
@@ -61,8 +83,11 @@ std::vector<uint32_t> pointerEntries(const CodegenContext& ctx) {
   std::vector<uint32_t> out;
   auto consider = [&](uint32_t t) {
     if (t % 4 || !bin.isExecutable(t) || !bin.isExecutable(t - 4) || bin.isInImportExportRange(t) ||
-        ctx.Config().functions.contains(t) || ctx.graph.getFunction(t) || !ctx.graph.getFunctionContaining(t))
-      return;  // only a target inside another function's body is a swallowed function
+        ctx.Config().functions.contains(t) || ctx.graph.getFunction(t))
+      return;
+    const FunctionNode* fn = ctx.graph.getFunctionContaining(t);
+    if (!fn || fn->labels().contains(t) || branchCrosses(bin, fn->base(), fn->end(), t))
+      return;  // only a target inside another function's body that nothing branches across is a swallowed function
     const uint32_t prev = load_and_swap<uint32_t>(bin.translate(t - 4));
     const uint32_t w = load_and_swap<uint32_t>(bin.translate(t));
     const bool exitOrCall = prev == 0x4E800020 || prev == 0x4E800420 || (prev >> 26) == 18;
