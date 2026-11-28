@@ -49,6 +49,9 @@ class XTimer : public XObject {
   int64_t remaining_time() const;
   bool inserted() const { return inserted_; }
 
+  bool Save(stream::ByteStream* stream) override;
+  static object_ref<XTimer> Restore(KernelState* kernel_state, stream::ByteStream* stream);
+
  protected:
   rex::thread::WaitHandle* GetWaitHandle() override { return timer_.get(); }
 

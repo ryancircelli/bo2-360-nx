@@ -5090,7 +5090,7 @@ index 4d85a2b..0d8cf9a 100644
 +
 +#endif  // XENIA_GPU_SHARED_MEMORY_H_
 diff --git a/include/rex/graphics/util/draw.h b/include/rex/graphics/util/draw.h
-index 3da182d..220b960 100644
+index 82d7443..90d112a 100644
 --- a/include/rex/graphics/util/draw.h
 +++ b/include/rex/graphics/util/draw.h
 @@ -1,4 +1,3 @@
@@ -5652,7 +5652,7 @@ index 3da182d..220b960 100644
      assert_true(IsClearingColor());
      // Not doing -32...32 to -1...1 clamping here as a hack for k_16_16 and
      // k_16_16_16_16 blending emulation when using host render targets as it
-@@ -557,13 +735,15 @@ struct ResolveInfo {
+@@ -567,13 +745,15 @@ struct ResolveInfo {
      constants_out.coordinate_info = coordinate_info;
    }
  
@@ -5672,7 +5672,7 @@ index 3da182d..220b960 100644
      if (samples >= xenos::MsaaSamples::k2X) {
        height_samples_div_8 <<= 1;
        if (samples >= xenos::MsaaSamples::k4X) {
-@@ -572,7 +752,8 @@ struct ResolveInfo {
+@@ -582,7 +762,8 @@ struct ResolveInfo {
      }
      width_samples_div_8 *= draw_resolution_scale_x;
      height_samples_div_8 *= draw_resolution_scale_y;
@@ -5682,7 +5682,7 @@ index 3da182d..220b960 100644
    }
  };
  
-@@ -581,9 +762,115 @@ struct ResolveInfo {
+@@ -591,9 +772,115 @@ struct ResolveInfo {
  // color render target formats are properly emulated as -32...32, true if
  // emulated as snorm, with range limited to -1...1, but with correct blending
  // within that range.
@@ -11814,7 +11814,7 @@ index 31de175..6d1925d 100644
  
    // TODO(Triang3l): Verify the fetch constant type (that it's a vertex fetch,
    // not a texture fetch), here instead of dropping draws with invalid vertex
-@@ -72,22 +67,32 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -72,22 +67,25 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    //   might have been overwritten previously, but that shouldn't have effect on
    //   vfetch_mini).
  
@@ -11840,19 +11840,11 @@ index 31de175..6d1925d 100644
            a_.OpAdd(address_dest, index_operand, dxbc::Src::LF(0.5f));
            a_.OpRoundNI(address_dest, address_src);
          } else {
--          a_.OpRoundNI(address_dest, index_operand);
-+          // UGLY HACK. Remove ASAP.
-+          // Proper fix requires accurate RCP implementation.
-+          if (REXCVAR_GET(ac6_ground_fix)) {
-+            a_.OpAdd(address_dest, index_operand, dxbc::Src::LF(0.00025f));
-+            a_.OpRoundNI(address_dest, address_src);
-+          } else {
-+            a_.OpRoundNI(address_dest, index_operand);
-+          }
+           a_.OpRoundNI(address_dest, index_operand);
          }
          if (index_operand_temp_pushed) {
            PopSystemTemp();
-@@ -96,7 +101,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -96,7 +94,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
        a_.OpFToI(address_dest, address_src);
        // Extract the byte address from the fetch constant to
        // system_temp_result_.w (which is not used yet).
@@ -11862,7 +11854,7 @@ index 31de175..6d1925d 100644
                 dxbc::Src::LU(~uint32_t(3)));
        // Merge the index and the base address.
        a_.OpIMAd(address_dest, address_src,
-@@ -105,7 +111,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -105,7 +104,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
      } else {
        // Fetching from the same location - extract the byte address of the
        // beginning of the buffer.
@@ -11872,7 +11864,7 @@ index 31de175..6d1925d 100644
      }
    }
  
-@@ -117,7 +124,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -117,7 +117,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    }
  
    dxbc::Dest address_temp_dest(dxbc::Dest::R(system_temp_result_, 0b1000));
@@ -11882,7 +11874,7 @@ index 31de175..6d1925d 100644
  
    // - From now on, if any additional offset must be applied to the
    //   `base + index * stride` part of the address, it must be done by writing
-@@ -132,7 +140,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -132,7 +133,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    // first needed word within the element.
    uint32_t first_word_index;
    rex::bit_scan_forward(needed_words, &first_word_index);
@@ -11892,7 +11884,7 @@ index 31de175..6d1925d 100644
    if (first_word_buffer_offset) {
      // Add the constant word offset.
      a_.OpIAdd(address_temp_dest, address_src,
-@@ -156,7 +165,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -156,7 +158,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    // memexport is used), fetch from the appropriate binding. Extract whether
    // shared memory is a UAV to system_temp_result_.x and check. In the `if`, put
    // the more likely case (SRV), in the `else`, the less likely one (UAV).
@@ -11902,7 +11894,7 @@ index 31de175..6d1925d 100644
             dxbc::Src::LU(kSysFlag_SharedMemoryIsUAV));
    a_.OpIf(false, dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
    if (srv_index_shared_memory_ == kBindingIndexUnallocated) {
-@@ -170,38 +180,45 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -170,38 +173,45 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
        a_.OpElse();
      }
      dxbc::Src shared_memory_src(
@@ -11958,7 +11950,7 @@ index 31de175..6d1925d 100644
          // Release load_temp.
          PopSystemTemp();
        }
-@@ -227,11 +244,13 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -227,11 +237,13 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
      }
      a_.OpAnd(dxbc::Dest::R(endian_temp, 1 << endian_temp_component),
               fetch_constant_src.SelectFromSwizzled(1), dxbc::Src::LU(0b11));
@@ -11974,7 +11966,7 @@ index 31de175..6d1925d 100644
  
      // 8-in-16 or one half of 8-in-32.
      a_.OpSwitch(endian_src);
-@@ -255,7 +274,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -255,7 +267,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
      // Temp = ZW00.
      a_.OpUShR(swap_temp_dest, result_src, dxbc::Src::LU(16));
      // Result = ZWXY.
@@ -11984,7 +11976,7 @@ index 31de175..6d1925d 100644
      a_.OpBreak();
      a_.OpEndSwitch();
  
-@@ -266,9 +286,11 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -266,9 +279,11 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    // - Unpack the format.
  
    uint32_t used_format_components =
@@ -11999,7 +11991,7 @@ index 31de175..6d1925d 100644
    // If needed_words is not zero (checked in the beginning), this must not be
    // zero too. For simplicity, it's assumed that something will be unpacked
    // here.
-@@ -277,7 +299,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -277,7 +292,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    uint32_t packed_swizzle = dxbc::Src::kXXXX;
    switch (instr.attributes.data_format) {
      case xenos::VertexFormat::k_8_8_8_8:
@@ -12009,7 +12001,7 @@ index 31de175..6d1925d 100644
        packed_offsets[1] = 8;
        packed_offsets[2] = 16;
        packed_offsets[3] = 24;
-@@ -306,7 +329,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -306,7 +322,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
        packed_offsets[1] = 16;
        break;
      case xenos::VertexFormat::k_16_16_16_16:
@@ -12019,7 +12011,7 @@ index 31de175..6d1925d 100644
        packed_offsets[1] = packed_offsets[3] = 16;
        packed_swizzle = 0b01010000;
        break;
-@@ -317,7 +341,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -317,7 +334,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
    if (packed_widths[0]) {
      // Handle packed integer formats.
      if (instr.attributes.is_signed) {
@@ -12029,7 +12021,7 @@ index 31de175..6d1925d 100644
                  dxbc::Src::R(system_temp_result_, packed_swizzle));
        a_.OpIToF(result_unpacked_dest, result_src);
        if (!instr.attributes.is_integer) {
-@@ -330,13 +355,14 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -330,13 +348,14 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
                  continue;
                }
                if (packed_widths[i] > 2) {
@@ -12047,7 +12039,7 @@ index 31de175..6d1925d 100644
              }
              // Treat both -(2^(n-1)) and -(2^(n-1)-1) as -1.
              a_.OpMax(result_unpacked_dest, result_src, dxbc::Src::LF(-1.0f));
-@@ -348,18 +374,20 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -348,18 +367,20 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
                  continue;
                }
                assert_not_zero(packed_widths[i]);
@@ -12072,7 +12064,7 @@ index 31de175..6d1925d 100644
                  dxbc::Src::R(system_temp_result_, packed_swizzle));
        a_.OpUToF(result_unpacked_dest, result_src);
        if (!instr.attributes.is_integer) {
-@@ -370,13 +398,14 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -370,13 +391,14 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
              continue;
            }
            if (packed_widths[i] > 1) {
@@ -12090,7 +12082,7 @@ index 31de175..6d1925d 100644
          }
        }
      }
-@@ -387,7 +416,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -387,7 +409,8 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
          // FIXME(Triang3l): This converts from D3D10+ float16 with NaNs instead
          // of Xbox 360 float16 with extended range. However, haven't encountered
          // games relying on that yet.
@@ -12100,7 +12092,7 @@ index 31de175..6d1925d 100644
                    dxbc::Src::R(system_temp_result_, 0b01010000));
          a_.OpF16ToF32(result_unpacked_dest, result_src);
          break;
-@@ -403,19 +433,22 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -403,19 +426,22 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
            if (instr.attributes.is_signed) {
              switch (instr.attributes.signed_rf_mode) {
                case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
@@ -12126,7 +12118,7 @@ index 31de175..6d1925d 100644
            }
          }
          break;
-@@ -441,17 +474,19 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
+@@ -441,17 +467,19 @@ void DxbcShaderTranslator::ProcessVertexFetchInstruction(
  
    // - Write zeros to components not present in the format.
  
@@ -12151,7 +12143,7 @@ index 31de175..6d1925d 100644
    // 1D and 2D textures (including stacked ones) are treated as 2D arrays for
    // binding and coordinate simplicity.
    if (dimension == xenos::FetchOpDimension::k1D) {
-@@ -461,7 +496,8 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
+@@ -461,7 +489,8 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
    for (uint32_t i = 0; i < uint32_t(texture_bindings_.size()); ++i) {
      const TextureBinding& texture_binding = texture_bindings_[i];
      if (texture_binding.fetch_constant == fetch_constant &&
@@ -12161,7 +12153,7 @@ index 31de175..6d1925d 100644
        return i;
      }
    }
-@@ -487,7 +523,8 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
+@@ -487,7 +516,8 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
          dimension_name = "2d";
      }
      new_texture_binding.bindful_name =
@@ -12171,7 +12163,7 @@ index 31de175..6d1925d 100644
    } else {
      new_texture_binding.bindful_srv_index = kBindingIndexUnallocated;
    }
-@@ -501,11 +538,10 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
+@@ -501,11 +531,10 @@ uint32_t DxbcShaderTranslator::FindOrAddTextureBinding(uint32_t fetch_constant,
    return texture_binding_index;
  }
  
@@ -12187,7 +12179,7 @@ index 31de175..6d1925d 100644
    // In Direct3D 12, anisotropic filtering implies linear filtering.
    if (aniso_filter != xenos::AnisoFilter::kDisabled &&
        aniso_filter != xenos::AnisoFilter::kUseFetchConst) {
-@@ -518,8 +554,10 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
+@@ -518,8 +547,10 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
    for (uint32_t i = 0; i < uint32_t(sampler_bindings_.size()); ++i) {
      const SamplerBinding& sampler_binding = sampler_bindings_[i];
      if (sampler_binding.fetch_constant == fetch_constant &&
@@ -12200,7 +12192,7 @@ index 31de175..6d1925d 100644
        return i;
      }
    }
-@@ -541,8 +579,9 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
+@@ -541,8 +572,9 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
      name << "xe_sampler" << fetch_constant;
      if (aniso_filter == xenos::AnisoFilter::kDisabled ||
          aniso_filter == xenos::AnisoFilter::kUseFetchConst) {
@@ -12212,7 +12204,7 @@ index 31de175..6d1925d 100644
             << kFilterSuffixes[uint32_t(mip_filter)];
      }
      if (aniso_filter != xenos::AnisoFilter::kUseFetchConst) {
-@@ -563,15 +602,16 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -563,15 +595,16 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      instruction_disassembly_buffer_.Reset();
      instr.Disassemble(&instruction_disassembly_buffer_);
    }
@@ -12233,7 +12225,7 @@ index 31de175..6d1925d 100644
        if (lod_operand_temp_pushed) {
          PopSystemTemp();
        }
-@@ -579,8 +619,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -579,8 +612,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      }
      case FetchOpcode::kSetTextureGradientsHorz: {
        bool grad_operand_temp_pushed = false;
@@ -12245,7 +12237,7 @@ index 31de175..6d1925d 100644
        if (grad_operand_temp_pushed) {
          PopSystemTemp();
        }
-@@ -588,8 +629,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -588,8 +622,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      }
      case FetchOpcode::kSetTextureGradientsVert: {
        bool grad_operand_temp_pushed = false;
@@ -12257,7 +12249,7 @@ index 31de175..6d1925d 100644
        if (grad_operand_temp_pushed) {
          PopSystemTemp();
        }
-@@ -625,19 +667,21 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -625,19 +660,21 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
    if (instr.opcode == FetchOpcode::kGetTextureGradients) {
      // Handle before doing anything that actually needs the texture.
      bool grad_operand_temp_pushed = false;
@@ -12286,7 +12278,7 @@ index 31de175..6d1925d 100644
            grad_operand.SwizzleSwizzled(0b01000000));
      }
      if (grad_operand_temp_pushed) {
-@@ -673,13 +717,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -673,13 +710,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
    uint32_t tfetch_index = instr.operands[1].storage_index;
  
    // Whether to use gradients (implicit or explicit) for LOD calculation.
@@ -12306,7 +12298,7 @@ index 31de175..6d1925d 100644
      StoreResult(instr.result, dxbc::Src::LF(0.0f));
      return;
    }
-@@ -710,7 +756,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -710,7 +749,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      // sampling apparently round differently, so `mul` gives a value that would
      // be floored as expected, but the left/upper pixel is still sampled
      // instead.
@@ -12315,7 +12307,7 @@ index 31de175..6d1925d 100644
      switch (instr.dimension) {
        case xenos::FetchOpDimension::k1D:
          offsets[0] = instr.attributes.offset_x + rounding_offset;
-@@ -763,7 +809,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -763,7 +802,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        offsets_not_zero |= 1 << i;
      }
    }
@@ -12325,7 +12317,7 @@ index 31de175..6d1925d 100644
  
    // Load the texture size if needed.
    // 1D: X - width.
-@@ -799,9 +846,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -799,9 +839,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      size_needed_components |= offsets_not_zero;
      switch (instr.dimension) {
        case xenos::FetchOpDimension::k1D:
@@ -12338,7 +12330,7 @@ index 31de175..6d1925d 100644
          break;
        case xenos::FetchOpDimension::k2D:
          if (instr.attributes.unnormalized_coordinates) {
-@@ -829,17 +876,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -829,17 +869,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          break;
      }
    }
@@ -12369,7 +12361,7 @@ index 31de175..6d1925d 100644
          break;
        case xenos::FetchOpDimension::k2D:
        case xenos::FetchOpDimension::kCube:
-@@ -849,7 +906,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -849,7 +899,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          break;
        case xenos::FetchOpDimension::k3DOrStacked:
          // tfetch3D is used for both stacked and 3D - first, check if 3D.
@@ -12379,7 +12371,7 @@ index 31de175..6d1925d 100644
                    RequestTextureFetchConstantWord(tfetch_index, 5));
          a_.OpIEq(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
                   dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
-@@ -860,12 +918,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -860,12 +911,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            // always initialized.
            a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
            // Load the 3D texture size.
@@ -12396,7 +12388,7 @@ index 31de175..6d1925d 100644
                      dxbc::Src::LU(13, 13, 6, 0), dxbc::Src::LU(0, 13, 26, 0),
                      RequestTextureFetchConstantWord(tfetch_index, 2));
            a_.OpEndIf();
-@@ -874,16 +934,19 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -874,16 +927,19 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      }
      if (size_needed_components & 0b0111) {
        // Fetch constants store size minus 1 - add 1.
@@ -12421,7 +12413,7 @@ index 31de175..6d1925d 100644
            : 0;
  
    if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-@@ -901,57 +964,22 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -901,57 +957,22 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      // would be useless to get weights that will always be zero.
  
      // Need unnormalized coordinates.
@@ -12488,7 +12480,7 @@ index 31de175..6d1925d 100644
        if (instr.attributes.unnormalized_coordinates) {
          if (offsets_needed) {
            a_.OpAdd(coord_dest, coord_operand, offsets_src);
-@@ -960,30 +988,36 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -960,30 +981,36 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          assert_true((size_needed_components & used_result_nonzero_components) ==
                      used_result_nonzero_components);
          if (offsets_needed) {
@@ -12533,7 +12525,7 @@ index 31de175..6d1925d 100644
                  signs_uint_src);
      }
  
-@@ -1002,7 +1036,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1002,7 +1029,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      // coordinates need to be transformed back into the cube space.
      bool coord_operand_temp_pushed = false;
      dxbc::Src coord_operand = LoadOperand(
@@ -12543,7 +12535,7 @@ index 31de175..6d1925d 100644
          coord_operand_temp_pushed);
      uint32_t normalized_components = 0b0000;
      switch (instr.dimension) {
-@@ -1017,17 +1052,20 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1017,17 +1045,20 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          normalized_components = 0b0111;
          break;
      }
@@ -12567,7 +12559,7 @@ index 31de175..6d1925d 100644
        if (normalized_components_with_offsets) {
          // Apply the offsets to components to normalize where needed, or just
          // copy the components to coord_and_sampler_temp where not.
-@@ -1036,32 +1074,39 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1036,32 +1067,39 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            // Using coord_and_sampler_temp.w as a temporary for the needed
            // resolution scale inverse - sampler not loaded yet.
            a_.OpAnd(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
@@ -12621,7 +12613,7 @@ index 31de175..6d1925d 100644
          if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
            // Normalize if 3D.
            assert_true((size_needed_components & 0b1100) == 0b1100);
-@@ -1072,8 +1117,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1072,8 +1110,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            a_.OpEndIf();
          }
        } else {
@@ -12632,7 +12624,7 @@ index 31de175..6d1925d 100644
          if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
            // Don't normalize if stacked.
            assert_true((size_needed_components & 0b1000) == 0b1000);
-@@ -1088,40 +1133,45 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1088,40 +1126,45 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        // coord_and_sampler_temp, and if stacked, denormalize Z.
        if (normalized_components_with_offsets) {
          // FIXME(Triang3l): Offsets need to be applied at the LOD being fetched.
@@ -12694,7 +12686,7 @@ index 31de175..6d1925d 100644
        }
        if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
          assert_true((size_needed_components & 0b1100) == 0b1100);
-@@ -1131,7 +1181,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1131,7 +1174,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            a_.OpIf(false, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
            a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
                     coord_operand.SelectFromSwizzled(2),
@@ -12704,7 +12696,7 @@ index 31de175..6d1925d 100644
            a_.OpEndIf();
          } else {
            // Denormalize Z if stacked, and revert to normalized if 3D.
-@@ -1146,24 +1197,98 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1146,24 +1190,98 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        }
      }
      switch (instr.dimension) {
@@ -12810,7 +12802,7 @@ index 31de175..6d1925d 100644
            a_.OpFToU(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
                      dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
          } else {
-@@ -1171,13 +1296,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1171,13 +1289,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                      coord_operand.SelectFromSwizzled(2));
          }
          a_.OpUMin(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
@@ -12828,7 +12820,7 @@ index 31de175..6d1925d 100644
                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
          // Remap the axes in a way opposite to the ALU cube instruction.
          a_.OpSwitch(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-@@ -1194,8 +1320,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1194,8 +1313,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                      -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX));
            // X = neg ? -1 : 1 (SC overwritten).
            a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
@@ -12839,7 +12831,7 @@ index 31de175..6d1925d 100644
          }
          a_.OpBreak();
          a_.OpCase(dxbc::Src::LU(1));
-@@ -1209,8 +1335,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1209,8 +1328,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                      dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
            // Y = neg ? -1 : 1 (TC overwritten).
            a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
@@ -12850,7 +12842,7 @@ index 31de175..6d1925d 100644
          }
          a_.OpBreak();
          a_.OpDefault();
-@@ -1226,8 +1352,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1226,8 +1345,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                     -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
            // Z = neg ? -1 : 1.
            a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
@@ -12861,7 +12853,7 @@ index 31de175..6d1925d 100644
          }
          a_.OpBreak();
          a_.OpEndSwitch();
-@@ -1245,9 +1371,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1245,9 +1364,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        // filtering (the XNA assembler also doesn't accept MipFilter overrides
        // for getCompTexLOD).
        uint32_t sampler_binding_index = FindOrAddSamplerBinding(
@@ -12876,7 +12868,7 @@ index 31de175..6d1925d 100644
        if (bindless_resources_used_) {
          // Load the sampler index to coord_and_sampler_temp.w and use relative
          // sampler indexing.
-@@ -1269,9 +1397,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1269,9 +1390,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        MarkSystemConstantUsed(SystemConstants::Index::kTextureSwizzledSigns);
        a_.OpUBFE(dxbc::Dest::R(is_unsigned_temp, 0b0001), dxbc::Src::LU(8),
                  dxbc::Src::LU(signs_shift), signs_uint_src);
@@ -12890,7 +12882,7 @@ index 31de175..6d1925d 100644
        if (bindless_resources_used_) {
          // Bindless path - select the SRV index between unsigned and signed to
          // query.
-@@ -1281,7 +1410,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1281,7 +1403,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
          }
          for (uint32_t is_stacked = 0;
@@ -12901,7 +12893,7 @@ index 31de175..6d1925d 100644
               ++is_stacked) {
            xenos::FetchOpDimension srv_dimension = instr.dimension;
            if (is_stacked) {
-@@ -1293,22 +1424,25 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1293,22 +1417,25 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            uint32_t texture_binding_index_signed =
                FindOrAddTextureBinding(tfetch_index, srv_dimension, true);
            uint32_t texture_bindless_descriptor_index_unsigned =
@@ -12939,7 +12931,7 @@ index 31de175..6d1925d 100644
            // Always 3 coordinate components (1D and 2D are padded to 2D
            // arrays, 3D and cube have 3 coordinate dimensions). Not caring
            // about normalization of the array layer because it doesn't
-@@ -1340,8 +1474,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1340,8 +1467,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              *bindless_srv_index = srv_count_++;
            }
            a_.OpLOD(
@@ -12952,7 +12944,7 @@ index 31de175..6d1925d 100644
                sampler);
          }
          if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-@@ -1361,22 +1497,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1361,22 +1490,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
            }
            for (uint32_t is_stacked = 0;
@@ -12989,7 +12981,7 @@ index 31de175..6d1925d 100644
            }
            if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
              // Close the 3D/stacked check.
-@@ -1414,7 +1555,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1414,7 +1548,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            a_.OpMAd(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f),
                     dxbc::Src::R(system_temp_grad_h_lod_, dxbc::Src::kWWWW));
            if (instr.attributes.lod_bias) {
@@ -12999,7 +12991,7 @@ index 31de175..6d1925d 100644
            }
          } else {
            // Divide the fetch constant LOD by 32, and add the instruction LOD
-@@ -1430,7 +1572,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1430,7 +1565,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            grad_v_temp = PushSystemTemp();
            switch (instr.dimension) {
              case xenos::FetchOpDimension::k1D:
@@ -13010,7 +13002,7 @@ index 31de175..6d1925d 100644
                break;
              case xenos::FetchOpDimension::k2D:
                grad_component_count = 2;
-@@ -1461,7 +1605,13 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1461,7 +1598,13 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                     dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kXXXX));
  #endif
            // Obtain the gradients and apply biases to them.
@@ -13025,7 +13017,7 @@ index 31de175..6d1925d 100644
              // Register gradients are already in the cube space for cube maps.
              a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                       dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
-@@ -1483,14 +1633,18 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1483,14 +1626,18 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
                  grad_norm_mask &= 0b0011;
                }
@@ -13048,7 +13040,7 @@ index 31de175..6d1925d 100644
                a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
                         dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-@@ -1501,10 +1655,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1501,10 +1648,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              }
            } else {
              // Coarse is according to the Direct3D 11.3 specification.
@@ -13063,7 +13055,7 @@ index 31de175..6d1925d 100644
              a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask),
                                  dxbc::Src::R(coord_and_sampler_temp));
              // FIXME(Triang3l): Gradient exponent adjustment is currently not
-@@ -1514,16 +1670,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1514,16 +1663,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                       dxbc::Src::R(grad_v_temp),
                       dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
  #else
@@ -13082,7 +13074,7 @@ index 31de175..6d1925d 100644
          }
        }
  
-@@ -1536,10 +1686,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1536,10 +1679,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        // mixing anisotropic and point filtering. Possibly anistropic filtering
        // should be disabled when explicit LOD is used - do this here.
        uint32_t sampler_binding_index = FindOrAddSamplerBinding(
@@ -13099,7 +13091,7 @@ index 31de175..6d1925d 100644
        if (bindless_resources_used_) {
          // Load the sampler index to coord_and_sampler_temp.w and use relative
          // sampler indexing.
-@@ -1558,13 +1710,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1558,13 +1703,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
  
        // Break result register dependencies because textures will be sampled
        // conditionally, including the primary signs.
@@ -13118,7 +13110,7 @@ index 31de175..6d1925d 100644
  
        // Calculate the lerp factor between stacked texture layers if needed (or
        // 0 if point-sampled), and check which signedness SRVs need to be
-@@ -1584,12 +1738,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1584,12 +1731,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        //   these, then, unsigned or signed SRV description index.
        dxbc::Src layer_lerp_factor_src(dxbc::Src::LF(0.0f));
        // W is always needed for bindless.
@@ -13137,7 +13129,7 @@ index 31de175..6d1925d 100644
          bool vol_mag_filter_is_linear =
              instr.attributes.vol_mag_filter == xenos::TextureFilter::kLinear;
          bool vol_min_filter_is_linear =
-@@ -1600,9 +1757,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1600,9 +1750,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            if (srv_selection_temp == UINT32_MAX) {
              srv_selection_temp = PushSystemTemp();
            }
@@ -13151,7 +13143,7 @@ index 31de175..6d1925d 100644
            assert_true((size_needed_components & 0b1000) == 0b1000);
            a_.OpIf(false, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
            // Check if minifying along layers (derivative > 1 along any axis).
-@@ -1618,7 +1777,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1618,7 +1770,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            }
            // For NaN, considering that magnification is being done. Zero
            // srv_selection_temp.w means magnifying, non-zero means minifying.
@@ -13161,7 +13153,7 @@ index 31de175..6d1925d 100644
                    dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
            if (vol_mag_filter_is_fetch_const || vol_min_filter_is_fetch_const) {
              a_.OpIf(false, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-@@ -1627,7 +1787,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1627,7 +1780,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              // the layer is constant.
              if (vol_mag_filter_is_fetch_const) {
                a_.OpAnd(dxbc::Dest::R(srv_selection_temp, 0b1000),
@@ -13171,7 +13163,7 @@ index 31de175..6d1925d 100644
              } else {
                a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
                         dxbc::Src::LU(uint32_t(vol_mag_filter_is_linear)));
-@@ -1635,8 +1796,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1635,8 +1789,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              a_.OpElse();
              // Write the minification filter to srv_selection_temp.w.
              if (vol_min_filter_is_fetch_const) {
@@ -13183,7 +13175,7 @@ index 31de175..6d1925d 100644
              } else {
                a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
                         dxbc::Src::LU(uint32_t(vol_min_filter_is_linear)));
-@@ -1660,7 +1822,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1660,7 +1815,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            // For linear filtering, subtract 0.5 from the coordinates and store
            // the lerp factor. Flooring will be done later.
            a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
@@ -13193,7 +13185,7 @@ index 31de175..6d1925d 100644
            a_.OpFrc(dxbc::Dest::R(srv_selection_temp, 0b0100),
                     dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
            // Close the linear check.
-@@ -1676,24 +1839,28 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1676,24 +1832,28 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              if (srv_selection_temp == UINT32_MAX) {
                srv_selection_temp = PushSystemTemp();
              }
@@ -13226,7 +13218,7 @@ index 31de175..6d1925d 100644
              a_.OpFrc(dxbc::Dest::R(srv_selection_temp, 0b0100),
                       dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
              if (vol_mag_filter_is_fetch_const) {
-@@ -1707,20 +1874,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1707,20 +1867,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
        }
        // Check if any component is not signed, and if any component is signed.
        uint32_t result_first_component;
@@ -13261,7 +13253,7 @@ index 31de175..6d1925d 100644
            result_remaining_components &= ~(uint32_t(1) << result_component);
            a_.OpAnd(is_all_signed_dest, is_all_signed_src,
                     dxbc::Src::R(is_signed_temp).Select(result_component));
-@@ -1728,8 +1902,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1728,8 +1895,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                    dxbc::Src::R(is_signed_temp).Select(result_component));
            // For the first component, both sources must both be two is_signed
            // components, to initialize.
@@ -13274,7 +13266,7 @@ index 31de175..6d1925d 100644
          }
        }
  
-@@ -1742,7 +1918,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1742,7 +1911,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
        }
        for (uint32_t is_stacked = 0;
@@ -13284,7 +13276,7 @@ index 31de175..6d1925d 100644
             ++is_stacked) {
          // i == 0 - 1D/2D/3D/cube.
          // i == 1 - 2D stacked.
-@@ -1752,7 +1929,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1752,7 +1922,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          if (is_stacked) {
            srv_dimension = xenos::FetchOpDimension::k2D;
            srv_grad_component_count = 2;
@@ -13294,7 +13286,7 @@ index 31de175..6d1925d 100644
            a_.OpElse();
            // Floor the array layer (Direct3D 12 does rounding to nearest even
            // for the layer index, but on the Xbox 360, addressing is similar to
-@@ -1769,7 +1947,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1769,7 +1940,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              texture_bindings_[texture_binding_index_unsigned];
          const TextureBinding& texture_binding_signed =
              texture_bindings_[texture_binding_index_signed];
@@ -13304,7 +13296,7 @@ index 31de175..6d1925d 100644
          if (bindless_resources_used_) {
            uint32_t* bindless_srv_index = nullptr;
            switch (srv_dimension) {
-@@ -1789,28 +1968,33 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1789,28 +1961,33 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              *bindless_srv_index = srv_count_++;
            }
            assert_true(srv_selection_temp != UINT32_MAX);
@@ -13349,7 +13341,7 @@ index 31de175..6d1925d 100644
            }
            // Always 3 coordinate components (1D and 2D are padded to 2D arrays,
            // 3D and cube have 3 coordinate dimensions).
-@@ -1820,26 +2004,31 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1820,26 +1997,31 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              if (bindless_resources_used_) {
                // Load the unsigned texture descriptor index.
                assert_true(srv_selection_temp != UINT32_MAX);
@@ -13393,7 +13385,7 @@ index 31de175..6d1925d 100644
              }
            }
            a_.OpEndIf();
-@@ -1850,30 +2039,36 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1850,30 +2032,36 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              if (bindless_resources_used_) {
                // Load the signed texture descriptor index.
                assert_true(srv_selection_temp != UINT32_MAX);
@@ -13445,7 +13437,7 @@ index 31de175..6d1925d 100644
              // Release signed_temp.
              PopSystemTemp();
            }
-@@ -1881,9 +2076,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1881,9 +2069,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
            if (layer) {
              assert_true(layer_value_temp != system_temp_result_);
              // Interpolate between the two layers.
@@ -13461,7 +13453,7 @@ index 31de175..6d1925d 100644
                       dxbc::Src::R(layer_value_temp), layer_lerp_factor_src,
                       dxbc::Src::R(system_temp_result_));
              // Close the linear filtering check.
-@@ -1929,13 +2127,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1929,13 +2120,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
          dxbc::Src component_src(dxbc::Src::R(system_temp_result_).Select(i));
          a_.OpSwitch(dxbc::Src::R(signs_temp).Select(i));
          a_.OpCase(dxbc::Src::LU(uint32_t(xenos::TextureSign::kUnsignedBiased)));
@@ -13479,7 +13471,7 @@ index 31de175..6d1925d 100644
          // Release gamma_temp.
          PopSystemTemp();
          a_.OpBreak();
-@@ -1947,6 +2146,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1947,6 +2139,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
      }
    }
  
@@ -13490,7 +13482,7 @@ index 31de175..6d1925d 100644
    if (size_and_is_3d_temp != UINT32_MAX) {
      PopSystemTemp();
    }
-@@ -1954,22 +2157,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1954,22 +2150,27 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
    if (instr.opcode == FetchOpcode::kTextureFetch) {
      // Apply the result exponent bias.
      uint32_t exp_adjust_temp = PushSystemTemp();
@@ -17223,7 +17215,7 @@ index a7d508a..0b35b57 100644
 +}  // namespace gpu
 +}  // namespace xe
 diff --git a/src/graphics/pipeline/shader/interpreter.cpp b/src/graphics/pipeline/shader/interpreter.cpp
-index e481560..5338057 100644
+index 5ad6b87..40df01d 100644
 --- a/src/graphics/pipeline/shader/interpreter.cpp
 +++ b/src/graphics/pipeline/shader/interpreter.cpp
 @@ -9,24 +9,21 @@
@@ -17786,7 +17778,14 @@ index e481560..5338057 100644
          }
        } break;
        default: {
-@@ -580,37 +627,43 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -575,45 +622,51 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+   bool scalar_src_absolute = false;
+   switch (scalar_opcode_info.operand_count) {
+     case 1: {
+-      // r#/c#.w or r#/c#.wx.
++      // r#/c#.w, or r#/c#.wx unless the paired vector opcode has three
++      // operands, in which case r#/c#.wz.
+       const float* scalar_src_ptr;
        uint32_t scalar_src_register = instr.src_reg(3);
        std::array<float, 4> scalar_src_float_constant;
        if (instr.src_is_temp(3)) {
@@ -17814,11 +17813,14 @@ index e481560..5338057 100644
 +      scalar_operand_component_count =
 +          scalar_opcode_info.single_operand_is_two_component ? 2 : 1;
        for (uint32_t i = 0; i < scalar_operand_component_count; ++i) {
+-        // `b` is Z instead of X when the paired vector operation uses source 3.
+         uint32_t source_component =
+             i == 0 ? 3 : (vector_opcode_info.GetOperandCount() == 3 ? 2 : 0);
 -        scalar_operands[i] = scalar_src_ptr[ucode::AluInstruction::GetSwizzledComponentIndex(
--            scalar_src_swizzle, (3 + i) & 3)];
+-            scalar_src_swizzle, source_component)];
 +        scalar_operands[i] =
 +            scalar_src_ptr[ucode::AluInstruction::GetSwizzledComponentIndex(
-+                scalar_src_swizzle, (3 + i) & 3)];
++                scalar_src_swizzle, source_component)];
        }
      } break;
      case 2: {
@@ -17846,7 +17848,7 @@ index e481560..5338057 100644
      } break;
    }
    if (scalar_operand_component_count) {
-@@ -619,7 +672,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -622,7 +675,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
      for (uint32_t i = 0; i < scalar_operand_component_count; ++i) {
        float scalar_operand = FlushDenormal(scalar_operands[i]);
        *reinterpret_cast<uint32_t*>(&scalar_operand) =
@@ -17856,7 +17858,7 @@ index e481560..5338057 100644
            scalar_src_negate_bit;
        scalar_operands[i] = scalar_operand;
      }
-@@ -648,25 +702,30 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -651,25 +705,30 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
                                     : 0.0f;
      } break;
      case ucode::AluScalarOpcode::kMulsPrev2: {
@@ -17898,7 +17900,7 @@ index e481560..5338057 100644
      } break;
      case ucode::AluScalarOpcode::kSeqs: {
        state_.previous_scalar = float(scalar_operands[0] == 0.0f);
-@@ -675,13 +734,15 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -678,13 +737,15 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
        state_.previous_scalar = float(std::isgreater(scalar_operands[0], 0.0f));
      } break;
      case ucode::AluScalarOpcode::kSges: {
@@ -17916,7 +17918,7 @@ index e481560..5338057 100644
      } break;
      case ucode::AluScalarOpcode::kTruncs: {
        state_.previous_scalar = std::trunc(scalar_operands[0]);
-@@ -740,18 +801,20 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -743,18 +804,20 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
        state_.previous_scalar = 1.0f / std::sqrt(scalar_operands[0]);
      } break;
      case ucode::AluScalarOpcode::kMaxAs: {
@@ -17947,7 +17949,7 @@ index e481560..5338057 100644
      } break;
      case ucode::AluScalarOpcode::kSubs:
      case ucode::AluScalarOpcode::kSubsc0:
-@@ -780,7 +843,9 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -783,7 +846,9 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
      case ucode::AluScalarOpcode::kSetpInv: {
        state_.predicate = scalar_operands[0] == 1.0f;
        state_.previous_scalar =
@@ -17958,7 +17960,7 @@ index e481560..5338057 100644
      } break;
      case ucode::AluScalarOpcode::kSetpPop: {
        float new_counter = scalar_operands[0] - 1.0f;
-@@ -804,7 +869,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -807,7 +872,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
        state_.previous_scalar = float(std::isgreater(scalar_operands[0], 0.0f));
      } break;
      case ucode::AluScalarOpcode::kKillsGe: {
@@ -17968,7 +17970,7 @@ index e481560..5338057 100644
      } break;
      case ucode::AluScalarOpcode::kKillsNe: {
        state_.previous_scalar = float(scalar_operands[0] != 0.0f);
-@@ -833,16 +899,18 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -836,16 +902,18 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
        vector_result[i] = rex::saturate(vector_result[i]);
      }
    }
@@ -17991,7 +17993,7 @@ index e481560..5338057 100644
        for (uint32_t i = 0; i < 4; ++i) {
          uint32_t export_component_bit = UINT32_C(1) << i;
          float export_component = 0.0f;
-@@ -857,13 +925,15 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -860,13 +928,15 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
          }
          export_value[i] = export_component;
        }
@@ -18011,7 +18013,7 @@ index e481560..5338057 100644
        for (uint32_t i = 0; i < 4; ++i) {
          if (vector_result_write_mask & (UINT32_C(1) << i)) {
            vector_dest[i] = vector_result[i];
-@@ -871,7 +941,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -874,7 +944,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
        }
      }
      if (scalar_result_write_mask) {
@@ -18021,7 +18023,7 @@ index e481560..5338057 100644
        for (uint32_t i = 0; i < 4; ++i) {
          if (scalar_result_write_mask & (UINT32_C(1) << i)) {
            scalar_dest[i] = scalar_result;
-@@ -881,8 +952,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
+@@ -884,8 +955,8 @@ void ShaderInterpreter::ExecuteAluInstruction(ucode::AluInstruction instr) {
    }
  }
  
@@ -18032,7 +18034,7 @@ index e481560..5338057 100644
    float* dest_data = GetTempRegister(dest, is_dest_relative);
    for (uint32_t i = 0; i < 4; ++i) {
      ucode::FetchDestinationSwizzle component_swizzle =
-@@ -915,7 +986,8 @@ void ShaderInterpreter::StoreFetchResult(uint32_t dest, bool is_dest_relative, u
+@@ -918,7 +989,8 @@ void ShaderInterpreter::StoreFetchResult(uint32_t dest, bool is_dest_relative, u
    }
  }
  
@@ -18042,7 +18044,7 @@ index e481560..5338057 100644
    // FIXME(Triang3l): Bit scan loops over components cause a link-time
    // optimization internal error in Visual Studio 2019, mainly in the format
    // unpacking. Using loops with up to 4 iterations here instead.
-@@ -924,15 +996,17 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -927,15 +999,17 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
      state_.vfetch_full_last = instr;
    }
  
@@ -18066,7 +18068,7 @@ index e481560..5338057 100644
    }
  
    // TODO(Triang3l): Find the default values for unused components.
-@@ -945,11 +1019,12 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -948,11 +1022,12 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
        used_result_components |= UINT32_C(1) << dest_component_swizzle;
      }
    }
@@ -18082,7 +18084,7 @@ index e481560..5338057 100644
      uint32_t buffer_end_dwords = fetch_constant.address + fetch_constant.size;
      uint32_t dword_0_address_dwords =
          uint32_t(int32_t(state_.vfetch_address_dwords) + instr.offset());
-@@ -961,7 +1036,12 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -964,7 +1039,12 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
        uint32_t dword_address_dwords = dword_0_address_dwords + i;
        if (dword_address_dwords >= fetch_constant.address &&
            dword_address_dwords < buffer_end_dwords) {
@@ -18096,7 +18098,7 @@ index e481560..5338057 100644
        }
        data[i] = dword_value;
      }
-@@ -974,7 +1054,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -977,7 +1057,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
      switch (instr.data_format()) {
        case xenos::VertexFormat::k_8_8_8_8: {
          packed_components = 0b1111;
@@ -18106,7 +18108,7 @@ index e481560..5338057 100644
          packed_offsets[1] = 8;
          packed_offsets[2] = 16;
          packed_offsets[3] = 24;
-@@ -1008,7 +1089,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -1011,7 +1092,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
        } break;
        case xenos::VertexFormat::k_16_16_16_16: {
          packed_components = 0b1111;
@@ -18116,7 +18118,7 @@ index e481560..5338057 100644
          packed_offsets[1] = packed_offsets[3] = 16;
          packed_dwords[1] = data[1];
        } break;
-@@ -1037,7 +1119,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -1040,7 +1122,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
              result[i] = float(int32_t(data[i]));
            }
            if (instr.is_normalized()) {
@@ -18126,7 +18128,7 @@ index e481560..5338057 100644
                for (uint32_t i = 0; i < 4; ++i) {
                  result[i] = (result[i] + 0.5f) / 2147483647.5f;
                }
-@@ -1081,25 +1164,29 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -1084,25 +1167,29 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
              continue;
            }
            uint32_t packed_width = packed_widths[i];
@@ -18163,7 +18165,7 @@ index e481560..5338057 100644
              }
            }
          }
-@@ -1134,7 +1221,9 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+@@ -1137,7 +1224,9 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
      }
    }
  
@@ -18322,7 +18324,7 @@ index a53a222..346cd2d 100644
 +}  //  namespace gpu
 +}  //  namespace xe
 diff --git a/src/graphics/pipeline/shader/translator.cpp b/src/graphics/pipeline/shader/translator.cpp
-index e472251..60f25ea 100644
+index 9d23a41..60a9cb4 100644
 --- a/src/graphics/pipeline/shader/translator.cpp
 +++ b/src/graphics/pipeline/shader/translator.cpp
 @@ -9,20 +9,15 @@
@@ -19041,7 +19043,7 @@ index e472251..60f25ea 100644
    uint32_t swizzle = op.src_swizzle();
    for (uint32_t j = 0; j < src_op.component_count; ++j, swizzle >>= 2) {
      src_op.components[j] = GetSwizzleFromComponentIndex(swizzle & 0x3);
-@@ -1163,20 +1217,24 @@ static void ParseAluInstructionOperand(const AluInstruction& op, uint32_t i,
+@@ -1164,20 +1218,24 @@ static void ParseAluInstructionOperand(const AluInstruction& op, uint32_t i,
      out_op.storage_source = InstructionStorageSource::kRegister;
      out_op.storage_index = AluInstruction::src_temp_reg(reg);
      out_op.is_absolute_value = AluInstruction::is_src_temp_value_absolute(reg);
@@ -19072,7 +19074,17 @@ index e472251..60f25ea 100644
      }
      out_op.is_absolute_value = op.abs_constants();
    }
-@@ -1200,20 +1258,26 @@ static void ParseAluInstructionOperand(const AluInstruction& op, uint32_t i,
+@@ -1189,7 +1247,8 @@ static void ParseAluInstructionOperand(const AluInstruction& op, uint32_t i,
+   } else if (swizzle_component_count == 2) {
+     // Scalar left-hand `a` (W) and right-hand `b` (X or Z).
+     out_op.components[0] = GetSwizzledAluSourceComponent(swizzle, 3);
+-    out_op.components[1] = GetSwizzledAluSourceComponent(swizzle, scalar_second_component);
++    out_op.components[1] =
++        GetSwizzledAluSourceComponent(swizzle, scalar_second_component);
+   } else if (swizzle_component_count == 3) {
+     assert_always();
+   } else if (swizzle_component_count == 4) {
+@@ -1201,20 +1260,26 @@ static void ParseAluInstructionOperand(const AluInstruction& op, uint32_t i,
  
  bool ParsedAluInstruction::IsVectorOpDefaultNop() const {
    if (vector_opcode != ucode::AluVectorOpcode::kMax ||
@@ -19105,7 +19117,7 @@ index e472251..60f25ea 100644
      if (vector_and_constant_result.storage_index != 0 ||
          vector_and_constant_result.storage_addressing_mode !=
              InstructionStorageAddressingMode::kAbsolute) {
-@@ -1232,7 +1296,8 @@ bool ParsedAluInstruction::IsVectorOpDefaultNop() const {
+@@ -1233,7 +1298,8 @@ bool ParsedAluInstruction::IsVectorOpDefaultNop() const {
    return true;
  }
  
@@ -19115,7 +19127,7 @@ index e472251..60f25ea 100644
                           ParsedAluInstruction& instr) {
    instr.is_predicated = op.is_predicated();
    instr.predicate_condition = op.predicate_condition();
-@@ -1250,30 +1315,33 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+@@ -1251,30 +1317,33 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
      } else if (export_register >= ExportRegister::kExportData0 &&
                 export_register <= ExportRegister::kExportData4) {
        storage_target = InstructionStorageTarget::kExportData;
@@ -19155,7 +19167,7 @@ index e472251..60f25ea 100644
            "ShaderTranslator::ParseAluInstruction: Unsupported write to export "
            "{}",
            uint32_t(export_register));
-@@ -1330,13 +1398,15 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+@@ -1331,13 +1400,15 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
    instr.scalar_opcode_name = scalar_opcode_info.name;
  
    instr.scalar_result.storage_target = storage_target;
@@ -19173,19 +19185,21 @@ index e472251..60f25ea 100644
      }
    }
    instr.scalar_result.is_clamped = op.scalar_clamp();
-@@ -1348,8 +1418,9 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
-   instr.scalar_operand_count = scalar_opcode_info.operand_count;
-   if (instr.scalar_operand_count) {
-     if (instr.scalar_operand_count == 1) {
+@@ -1352,9 +1423,10 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+       // The scalar operation shares source 3 with the vector operation. If the
+       // vector operation uses source 3, the scalar `b` component is Z;
+       // otherwise it is X.
 -      ParseAluInstructionOperand(op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
--                                 instr.scalar_operands[0]);
+-                                 instr.scalar_operands[0],
+-                                 vector_opcode_info.GetOperandCount() == 3 ? 2 : 0);
 +      ParseAluInstructionOperand(
 +          op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
-+          instr.scalar_operands[0]);
++          instr.scalar_operands[0],
++          vector_opcode_info.GetOperandCount() == 3 ? 2 : 0);
      } else {
        // Constant and temporary register.
  
-@@ -1367,10 +1438,12 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+@@ -1372,10 +1444,12 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
            const_op.storage_addressing_mode =
                InstructionStorageAddressingMode::kAddressRegisterRelative;
          } else {
@@ -19200,7 +19214,7 @@ index e472251..60f25ea 100644
        }
        const_op.component_count = 1;
        const_op.components[0] = GetSwizzledAluSourceComponent(src3_swizzle, 3);
-@@ -1381,7 +1454,8 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+@@ -1386,7 +1460,8 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
        temp_op.is_absolute_value = op.abs_constants();
        temp_op.storage_source = InstructionStorageSource::kRegister;
        temp_op.storage_index = op.scalar_const_reg_op_src_temp_reg();
@@ -19210,7 +19224,7 @@ index e472251..60f25ea 100644
        temp_op.component_count = 1;
        temp_op.components[0] = GetSwizzledAluSourceComponent(src3_swizzle, 0);
      }
-@@ -1389,13 +1463,14 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
+@@ -1394,13 +1469,14 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
  }
  
  bool ParsedAluInstruction::IsScalarOpDefaultNop() const {
@@ -19228,7 +19242,7 @@ index e472251..60f25ea 100644
        return false;
      }
    }
-@@ -1406,22 +1481,27 @@ bool ParsedAluInstruction::IsScalarOpDefaultNop() const {
+@@ -1411,22 +1487,27 @@ bool ParsedAluInstruction::IsScalarOpDefaultNop() const {
  
  bool ParsedAluInstruction::IsNop() const {
    return scalar_opcode == ucode::AluScalarOpcode::kRetainPrev &&
@@ -23965,7 +23979,7 @@ index ec0df7c..7ac9cdd 100644
 +}  // namespace gpu
 +}  // namespace xe
 diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
-index 305380e..ed5253c 100644
+index c26e6ee..d40cd6f 100644
 --- a/src/graphics/util/draw.cpp
 +++ b/src/graphics/util/draw.cpp
 @@ -9,45 +9,48 @@
@@ -24785,6 +24799,17 @@ index 305380e..ed5253c 100644
    // Top-left - include .5 (0.128 treated as 0 covered, 0.129 as 0 not covered).
    x0 = (x0 + 127) >> 8;
    y0 = (y0 + 127) >> 8;
+@@ -845,8 +1081,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+   // rectangle internally to 8. While all the alignment should have already been
+   // done by Direct3D 9, just for safety of host implementation of resolve,
+   // force-align the rectangle by expanding (D3D9 expands to the right/bottom
+-  // for some reason, haven't found how left/top is rounded, but logically it
+-  // would make sense to expand to the left/top too).
++  // for some reason and takes the left/top as given, only requiring them to be
++  // aligned, but logically it would make sense to expand to the left/top too).
+   x0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
+   y0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
+   x1 = rex::align(x1, int32_t(xenos::kResolveAlignmentPixels));
 @@ -856,7 +1092,7 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    if (rb_surface_info.msaa_samples > xenos::MsaaSamples::k4X) {
      // Safety check because a lot of code assumes up to 4x.
@@ -24880,7 +24905,7 @@ index 305380e..ed5253c 100644
      }
    }
  
-@@ -947,58 +1195,67 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -947,10 +1195,11 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    uint32_t copy_dest_base_adjusted = rb_copy_dest_base;
    uint32_t copy_dest_extent_start, copy_dest_extent_end;
    auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
@@ -24893,11 +24918,22 @@ index 305380e..ed5253c 100644
 +                texture_address::kStoragePitchHeightAlignmentBlocks);
 +  info_out.copy_dest_coordinate_info.pitch_aligned_div_32 =
 +      copy_dest_pitch_aligned >> 5;
-+  const uint32_t copy_dest_height_aligned =
-+      rex::align(rb_copy_dest_pitch.copy_dest_height,
-+                texture_address::kStoragePitchHeightAlignmentBlocks);
+   // For volume resolves.
+   // D3D writes pitch * level height in blocks to RB_COPY_SURFACE_SLICE.
+   // Only use copy_dest_height, which instead includes the top of a source
+@@ -959,32 +1208,40 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+   if (rb_copy_dest_info.copy_dest_array) {
+     uint32_t rb_copy_surface_slice = regs[XE_GPU_REG_RB_COPY_SURFACE_SLICE];
+     if (rb_copy_surface_slice && rb_copy_dest_pitch.copy_dest_pitch) {
+-      copy_dest_height = rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch;
++      copy_dest_height =
++          rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch;
+     }
+   }
++  const uint32_t copy_dest_height_aligned = rex::align(
++      copy_dest_height, texture_address::kStoragePitchHeightAlignmentBlocks);
    info_out.copy_dest_coordinate_info.height_aligned_div_32 =
--      (rb_copy_dest_pitch.copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
+-      (copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
 -      xenos::kTextureTileWidthHeightLog2;
 +      copy_dest_height_aligned >> 5;
    const FormatInfo& dest_format_info = *FormatInfo::Get(dest_format);
@@ -24917,42 +24953,68 @@ index 305380e..ed5253c 100644
 +        (UINT32_C(1) << xenos::GetTextureTiledYBaseGranularityLog2(
 +             bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
 +        1;
+     // D3D advances RB_COPY_DEST_BASE in 32x32 macro tiles based on the
+-    // destination point. 8bpp/16bpp macro tiles are smaller than 4KB, so part
+-    // of the x offset can be left in the base's low bits. Move that part back
+-    // into dest_addr_x0 before the usual tiled calculation.
++    // destination point. 8bpp/16bpp macro tiles are smaller than 4KB,
++    // so part of the x offset can be left in the base's low bits.
++    // So this moves that part back into dest_addr_x0 before doing the usual
++    // tiled calculation. 534307D5's water refraction texture's middle 5_6_5
++    // strip hits this at x=480.
+     uint32_t dest_addr_base = rb_copy_dest_base;
+     uint32_t dest_addr_x0 = uint32_t(x0);
+     uint32_t dest_addr_y0 = uint32_t(y0);
+     if (!rb_copy_dest_info.copy_dest_array) {
+-      uint32_t dest_macro_tile_bytes_log2 = 2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
++      uint32_t dest_macro_tile_bytes_log2 =
++          2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
+       uint32_t dest_macro_phase =
+-          (rb_copy_dest_base & (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
++          (rb_copy_dest_base &
++           (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
+           dest_macro_tile_bytes_log2;
+       dest_addr_base -= dest_macro_phase << dest_macro_tile_bytes_log2;
+       dest_addr_x0 += dest_macro_phase << xenos::kTextureTileWidthHeightLog2;
+@@ -993,41 +1250,45 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+     uint32_t dest_addr_y1 = dest_addr_y0 + uint32_t(y1 - y0);
+     copy_dest_base_adjusted = dest_addr_base;
      info_out.copy_dest_coordinate_info.offset_x_div_8 =
--        (uint32_t(x0) & dest_base_relative_x_mask) >> xenos::kResolveAlignmentPixelsLog2;
-+        (uint32_t(x0) & dest_base_relative_x_mask) >>
+-        (dest_addr_x0 & dest_base_relative_x_mask) >> xenos::kResolveAlignmentPixelsLog2;
++        (dest_addr_x0 & dest_base_relative_x_mask) >>
 +        xenos::kResolveAlignmentPixelsLog2;
      info_out.copy_dest_coordinate_info.offset_y_div_8 =
--        (uint32_t(y0) & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
-+        (uint32_t(y0) & dest_base_relative_y_mask) >>
+-        (dest_addr_y0 & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
++        (dest_addr_y0 & dest_base_relative_y_mask) >>
 +        xenos::kResolveAlignmentPixelsLog2;
-     uint32_t dest_base_x = uint32_t(x0) & ~dest_base_relative_x_mask;
-     uint32_t dest_base_y = uint32_t(y0) & ~dest_base_relative_y_mask;
+     uint32_t dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
+     uint32_t dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
      if (rb_copy_dest_info.copy_dest_array) {
        // The base pointer is already adjusted to the Z / 8 (copy_dest_slice is
        // 3-bit).
 -      copy_dest_base_adjusted += texture_util::GetTiledOffset3D(
 -          int32_t(dest_base_x), int32_t(dest_base_y), 0, rb_copy_dest_pitch.copy_dest_pitch,
--          rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+-          copy_dest_height, bpp_log2);
 +      copy_dest_base_adjusted += uint32_t(texture_address::Tiled3D(
 +          int32_t(dest_base_x), int32_t(dest_base_y), 0,
 +          copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
        copy_dest_extent_start =
--          rb_copy_dest_base + texture_util::GetTiledAddressLowerBound3D(
--                                  uint32_t(x0), uint32_t(y0), rb_copy_dest_info.copy_dest_slice,
+-          dest_addr_base + texture_util::GetTiledAddressLowerBound3D(
+-                               dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_slice,
 -                                  rb_copy_dest_pitch.copy_dest_pitch,
--                                  rb_copy_dest_pitch.copy_dest_height, bpp_log2);
-+          rb_copy_dest_base +
+-                                  copy_dest_height, bpp_log2);
++          dest_addr_base +
 +          uint32_t(texture_util::GetTiledAddressLowerBound3D(
-+              uint32_t(x0), uint32_t(y0), rb_copy_dest_info.copy_dest_slice,
++              dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_slice,
 +              copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
        copy_dest_extent_end =
--          rb_copy_dest_base + texture_util::GetTiledAddressUpperBound3D(
--                                  uint32_t(x1), uint32_t(y1), rb_copy_dest_info.copy_dest_slice + 1,
+-          dest_addr_base + texture_util::GetTiledAddressUpperBound3D(
+-                               dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_slice + 1,
 -                                  rb_copy_dest_pitch.copy_dest_pitch,
--                                  rb_copy_dest_pitch.copy_dest_height, bpp_log2);
-+          rb_copy_dest_base +
+-                                  copy_dest_height, bpp_log2);
++          dest_addr_base +
 +          uint32_t(texture_util::GetTiledAddressUpperBound3D(
-+              uint32_t(x1), uint32_t(y1), rb_copy_dest_info.copy_dest_slice + 1,
++              dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_slice + 1,
 +              copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
      } else {
 -      copy_dest_base_adjusted += texture_util::GetTiledOffset2D(
@@ -24961,18 +25023,18 @@ index 305380e..ed5253c 100644
 +          texture_address::Tiled2D(int32_t(dest_base_x), int32_t(dest_base_y),
 +                                   copy_dest_pitch_aligned, bpp_log2);
        copy_dest_extent_start =
-           rb_copy_dest_base +
--          texture_util::GetTiledAddressLowerBound2D(uint32_t(x0), uint32_t(y0),
+           dest_addr_base +
+-          texture_util::GetTiledAddressLowerBound2D(dest_addr_x0, dest_addr_y0,
 -                                                    rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
--      copy_dest_extent_end = rb_copy_dest_base + texture_util::GetTiledAddressUpperBound2D(
--                                                     uint32_t(x1), uint32_t(y1),
--                                                     rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
+-      copy_dest_extent_end = dest_addr_base + texture_util::GetTiledAddressUpperBound2D(
+-                                                  dest_addr_x1, dest_addr_y1,
+-                                                  rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
 +          texture_util::GetTiledAddressLowerBound2D(
-+              uint32_t(x0), uint32_t(y0), copy_dest_pitch_aligned, bpp_log2);
++              dest_addr_x0, dest_addr_y0, copy_dest_pitch_aligned, bpp_log2);
 +      copy_dest_extent_end =
-+          rb_copy_dest_base +
++          dest_addr_base +
 +          texture_util::GetTiledAddressUpperBound2D(
-+              uint32_t(x1), uint32_t(y1), copy_dest_pitch_aligned, bpp_log2);
++              dest_addr_x1, dest_addr_y1, copy_dest_pitch_aligned, bpp_log2);
      }
    } else {
 -    REXGPU_ERROR("Tried to resolve to format {}, which is not a ColorFormat",
@@ -24982,7 +25044,7 @@ index 305380e..ed5253c 100644
      copy_dest_extent_start = copy_dest_base_adjusted;
      copy_dest_extent_end = copy_dest_base_adjusted;
    }
-@@ -1007,11 +1264,14 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1036,11 +1297,14 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    assert_true(copy_dest_extent_end >= copy_dest_extent_start);
    info_out.copy_dest_base = copy_dest_base_adjusted;
    info_out.copy_dest_extent_start = copy_dest_extent_start;
@@ -25000,7 +25062,7 @@ index 305380e..ed5253c 100644
    uint32_t x0_samples = uint32_t(x0) << sample_count_log2_x;
    uint32_t y0_samples = uint32_t(y0) << sample_count_log2_y;
    uint32_t base_offset_x_tiles = x0_samples / xenos::kEdramTileWidthSamples;
-@@ -1019,9 +1279,10 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1048,9 +1312,10 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    info_out.coordinate_info.edram_offset_x_div_8 =
        (x0_samples % xenos::kEdramTileWidthSamples) >> (sample_count_log2_x + 3);
    info_out.coordinate_info.edram_offset_y_div_8 =
@@ -25014,7 +25076,7 @@ index 305380e..ed5253c 100644
    uint32_t edram_base_offset_tiles =
        base_offset_y_tiles * surface_pitch_tiles + base_offset_x_tiles;
  
-@@ -1030,7 +1291,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1059,7 +1324,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
        (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
        REXCVAR_GET(resolve_resolution_scale_fill_half_pixel_offset) &&
        REXCVAR_GET(half_pixel_offset) &&
@@ -25024,7 +25086,7 @@ index 305380e..ed5253c 100644
    int32_t exp_bias = is_depth ? 0 : rb_copy_dest_info.copy_dest_exp_bias;
    ResolveEdramInfo depth_edram_info;
    depth_edram_info.packed = 0;
-@@ -1040,7 +1302,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1069,7 +1335,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
      depth_edram_info.is_depth = 1;
      // If wrapping happens, it's fine, it doesn't matter how many times and
      // where modulo xenos::kEdramTileCount is applied in this context.
@@ -25034,7 +25096,7 @@ index 305380e..ed5253c 100644
      depth_edram_info.format = uint32_t(rb_depth_info.depth_format);
      depth_edram_info.format_is_64bpp = 0;
      depth_edram_info.fill_half_pixel_offset = uint32_t(fill_half_pixel_offset);
-@@ -1054,21 +1317,25 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1083,21 +1350,25 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    if (!is_depth) {
      // Color.
      auto color_info = regs.Get<reg::RB_COLOR_INFO>(
@@ -25064,7 +25126,7 @@ index 305380e..ed5253c 100644
        // The texture expects 0x8001 = -32, 0x7FFF = 32, but the hack making
        // 0x8001 = -1, 0x7FFF = 1 is used - revert (this won't be correct if the
        // requested exponent bias is 27 or above, but it's a hack anyway, no need
-@@ -1097,7 +1364,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1126,7 +1397,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
    info_out.rb_color_clear = regs[XE_GPU_REG_RB_COLOR_CLEAR];
    info_out.rb_color_clear_lo = regs[XE_GPU_REG_RB_COLOR_CLEAR_LO];
  
@@ -25074,7 +25136,7 @@ index 305380e..ed5253c 100644
        "Resolve: {},{} <= x,y < {},{}, {} -> {} at 0x{:08X} (potentially "
        "modified memory range 0x{:08X} to 0x{:08X})",
        x0, y0, x1, y1,
-@@ -1105,26 +1373,26 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+@@ -1134,26 +1406,26 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
                       xenos::DepthRenderTargetFormat(depth_edram_info.format))
                 : xenos::GetColorRenderTargetFormatName(
                       xenos::ColorRenderTargetFormat(color_edram_info.format)),
@@ -25115,7 +25177,7 @@ index 305380e..ed5253c 100644
      if (edram_info.msaa_samples >= xenos::MsaaSamples::k4X) {
        shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                 : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
-@@ -1163,17 +1431,19 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(uint32_t draw_resolution_scale
+@@ -1192,17 +1464,19 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(uint32_t draw_resolution_scale
    constants_out.dest_base = copy_dest_base;
  
    if (shader != ResolveCopyShaderIndex::kUnknown) {
@@ -25145,7 +25207,7 @@ index 305380e..ed5253c 100644
      assert_always();
      group_count_x_out = 0;
      group_count_y_out = 0;
-@@ -1182,4 +1452,6 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(uint32_t draw_resolution_scale
+@@ -1211,4 +1485,6 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(uint32_t draw_resolution_scale
    return shader;
  }
  

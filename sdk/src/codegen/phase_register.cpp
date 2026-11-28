@@ -21,6 +21,7 @@
 #include <rex/logging.h>
 
 #include "codegen_logging.h"
+#include "xdk_signatures.h"
 #include <rex/memory/utils.h>
 #include <rex/system/export_resolver.h>
 #include <rex/types.h>
@@ -34,6 +35,24 @@ using rex::memory::load_and_swap;
 namespace rex::codegen {
 
 namespace {
+
+// Adapted from rexglue a86428b0: thunk loader words precede mtctr/bctr.
+uint32_t importThunkSize(const BinaryView& binary, uint32_t address) {
+  for (uint32_t i = 0; i < 8; ++i) {
+    const auto* data = binary.translate(address + i * 4);
+    if (!data) break;
+    const auto word = load_and_swap<uint32_t>(data);
+    if (i > 0 && word == 0x4E800420) {
+      const auto* prev = binary.translate(address + (i - 1) * 4);
+      if ((load_and_swap<uint32_t>(prev) & 0xFC1FFFFF) == 0x7C0903A6)
+        return (i + 1) * 4;
+    }
+    const auto insn = rex::codegen::ppc::decode_instruction(address + i * 4, word);
+    if (insn.is_return() || (insn.is_branch() && !insn.is_call())) break;
+  }
+  return 4;
+}
+
 
 //=============================================================================
 // PE Structures
@@ -492,7 +511,15 @@ VoidResult registerEntryPoints(CodegenContext& ctx) {
         unresolvedCount++;
       }
 
-      auto* node = graph.addImportFunction(sym.address, resolvedName);
+      // Upstream e9c1a0f6 export list, keyed by library and ordinal: ExTerminateThread (0x19),
+      // HalReturnToFirmware (0x28), KeBugCheck (0x52), KeBugCheckEx (0x53), XamLoaderLaunchTitle
+      // (0x1A4), XamLoaderLaunchTitleEx (0x1A5), XamLoaderTerminateTitle (0x1A9).
+      if (((lib_name == "xboxkrnl" || lib_name == "xboxkrnl.exe" || lib_name == "xboxkrnl.xex") &&
+           (ordinal == 0x19 || ordinal == 0x28 || ordinal == 0x52 || ordinal == 0x53)) ||
+          ((lib_name == "xam" || lib_name == "xam.xex") &&
+           (ordinal == 0x1A4 || ordinal == 0x1A5 || ordinal == 0x1A9)))
+        graph.declareNoReturn(sym.address);
+      auto* node = graph.addImportFunction(sym.address, resolvedName, importThunkSize(binary, sym.address));
       if (node && node->canDiscover()) {
         node->discoverAsImport();
         if (node->canSeal()) {
@@ -506,6 +533,17 @@ VoidResult registerEntryPoints(CodegenContext& ctx) {
         "Analyze: loaded {} imports ({} resolved, {} unresolved, {} variables skipped)",
         importCount, resolvedCount, unresolvedCount, variableCount);
   }
+
+  // setjmp/longjmp by signature, unless the game config names them.
+  if (config.setJmpAddress == 0 && config.longJmpAddress == 0) {
+    if (const auto jmp = FindXdkSetjmp(binary)) {
+      REXCODEGEN_INFO("[xdk] setjmp recognised at 0x{:08X}, longjmp at 0x{:08X}", jmp->first, jmp->second);
+      config.setJmpAddress = jmp->first;
+      config.longJmpAddress = jmp->second;
+    }
+  }
+  if (config.longJmpAddress != 0)
+    graph.declareNoReturn(config.longJmpAddress);
 
   // Register save/restore helpers
   auto registerHelpers = [&](uint32_t base14, const char* prefix, size_t stride, size_t endReg,

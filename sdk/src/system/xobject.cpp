@@ -10,6 +10,7 @@
  */
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -28,6 +29,7 @@
 #include <rex/system/xmutant.h>
 #include <rex/system/xnotifylistener.h>
 #include <rex/system/xsemaphore.h>
+#include <rex/system/xsocket.h>
 #include <rex/system/xsymboliclink.h>
 #include <rex/system/xthread.h>
 #include <rex/system/xtimer.h>
@@ -51,6 +53,11 @@ void PublishStash(X_DISPATCH_HEADER* header, uint32_t handle) {
 // find their owner here instead of mistaking the body for an event it has never seen.
 std::mutex g_created_bodies_mutex;
 std::unordered_map<uint32_t, XObject*> g_created_bodies;
+
+// Guest body address to the handle of the host object made for it by GetNativeObject. One body has one host
+// object: when a body is set up again, the object made for its previous use is released, not leaked.
+// Guarded by the global critical region. Entries can go stale, so a user checks the object still stands for the body.
+std::unordered_map<uint32_t, X_HANDLE> g_wrapped_bodies;
 
 // True when guest addresses a and b are the same object body, also through the physical-memory views
 // (0xA0000000/0xC0000000/0xE0000000 map the same pages).
@@ -132,13 +139,28 @@ XObject::Type XObject::type() const {
   return type_;
 }
 
+namespace {
+// handles_ can name a slot this object no longer owns: an object created after a save point's capture loses
+// its slot on rewind and the slot goes to someone else. Retaining or closing that handle by value would hit
+// the new owner. Call with the global critical region held.
+bool OwnsFirstHandle(KernelState* kernel_state, const XObject* object, const std::vector<X_HANDLE>& handles) {
+  return !handles.empty() &&
+         kernel_state->object_table()->LookupObject<XObject>(handles[0]).get() == object;
+}
+}  // namespace
+
 void XObject::RetainHandle() {
-  kernel_state_->object_table()->RetainHandle(handles_[0]);
+  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+  if (OwnsFirstHandle(kernel_state_, this, handles_)) {
+    kernel_state_->object_table()->RetainHandle(handles_[0]);
+  }
 }
 
 bool XObject::ReleaseHandle() {
   // FIXME: Return true when handle is actually released.
-  return kernel_state_->object_table()->ReleaseHandle(handles_[0]) == X_STATUS_SUCCESS;
+  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+  return OwnsFirstHandle(kernel_state_, this, handles_) &&
+         kernel_state_->object_table()->ReleaseHandle(handles_[0]) == X_STATUS_SUCCESS;
 }
 
 void XObject::Retain() {
@@ -159,6 +181,10 @@ X_STATUS XObject::Delete() {
     if (!name_.empty()) {
       kernel_state_->object_table()->RemoveNameMapping(name_);
     }
+    auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+    if (!OwnsFirstHandle(kernel_state_, this, handles_)) {
+      return X_STATUS_INVALID_HANDLE;
+    }
     return kernel_state_->object_table()->RemoveHandle(handles_[0]);
   }
 }
@@ -166,6 +192,7 @@ X_STATUS XObject::Delete() {
 bool XObject::SaveObject(stream::ByteStream* stream) {
   stream->Write<uint32_t>(allocated_guest_object_);
   stream->Write<uint32_t>(guest_object_ptr_);
+  stream->Write<uint32_t>(wrapped_native_ptr_);  // else GetNativeObject no longer trusts the stash after a restore
 
   stream->Write(uint32_t(handles_.size()));
   stream->Write(&handles_[0], handles_.size() * sizeof(X_HANDLE));
@@ -176,6 +203,11 @@ bool XObject::SaveObject(stream::ByteStream* stream) {
 bool XObject::RestoreObject(stream::ByteStream* stream) {
   allocated_guest_object_ = stream->Read<uint32_t>() > 0;
   guest_object_ptr_ = stream->Read<uint32_t>();
+  wrapped_native_ptr_ = stream->Read<uint32_t>();
+  if (allocated_guest_object_ && guest_object_ptr_) {
+    std::lock_guard<std::mutex> lock(g_created_bodies_mutex);
+    g_created_bodies[guest_object_ptr_] = this;
+  }
 
   handles_.resize(stream->Read<uint32_t>());
   stream->Read(&handles_[0], handles_.size() * sizeof(X_HANDLE));
@@ -210,13 +242,13 @@ object_ref<XObject> XObject::Restore(KernelState* kernel_state, Type type,
     case Type::Session:
       break;
     case Type::Socket:
-      break;
+      return XSocket::Restore(kernel_state, stream);
     case Type::SymbolicLink:
       return XSymbolicLink::Restore(kernel_state, stream);
     case Type::Thread:
       return XThread::Restore(kernel_state, stream);
     case Type::Timer:
-      break;
+      return XTimer::Restore(kernel_state, stream);
     case Type::Undefined:
       break;
   }
@@ -507,6 +539,14 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   } else {
     // First use (or a stale stash), create new.
     // https://www.nirsoft.net/kernel_struct/vista/KOBJECTS.html
+    if (auto it = g_wrapped_bodies.find(body); it != g_wrapped_bodies.end()) {
+      // The guest initialised this body again (the stash is gone): drop the object of its previous use.
+      auto old = kernel_state->object_table()->LookupObject<XObject>(it->second);
+      if (old && old->wrapped_native_ptr_ == body) {
+        old->ReleaseHandle();
+      }
+      g_wrapped_bodies.erase(it);
+    }
     XObject* object = nullptr;
     switch (as_type) {
       case 0:  // EventNotificationObject
@@ -553,8 +593,13 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
         return NULL;
     }
 
+    if (std::getenv("REX_TRACE_EVENT")) {  // diagnosis: a stash that did not match makes a second object
+      REXSYS_INFO("[trace-event] new native object type {} body {:08X} stash {:08X} stashed body {:08X}", as_type,
+                  body, handle, stashed ? stashed->native_body() : 0u);
+    }
     // Stash pointer in struct. Bodies without a dispatch header are SDK-allocated and were returned above.
     object->wrapped_native_ptr_ = body;
+    g_wrapped_bodies[body] = object->handle();
     PublishStash(header, object->handle());
 
     return object_ref<XObject>(object);

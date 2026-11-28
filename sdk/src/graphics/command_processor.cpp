@@ -9,7 +9,6 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
-#include <cstdio>
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
@@ -17,6 +16,12 @@
 #include <string_view>
 
 #include <fmt/format.h>
+
+// Packet-overflow logging; kept out of the block above so the Metal sdk-metal.patch context still applies.
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
 
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -813,7 +818,27 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
   do {
     if (!ExecutePacket(&reader)) {
       // Return up a level if we encounter a bad packet.
-      REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
+      REXGPU_ERROR(
+          "**** INDIRECT RINGBUFFER: Failed to execute packet (base {:08X}, count {:08X}, "
+          "read offset {:08X}, write offset {:08X}, capacity {:08X}).",
+          ptr, count, reader.read_offset(), reader.write_offset(), reader.capacity());
+      // Failure-only evidence: the words around the bad header (marked >), read now and 1 ms later. A difference means
+      // the game was still writing this buffer; the same words mean the stream is malformed or was parsed out of step.
+      static uint32_t dumped = 0;
+      if (dumped < 8) {
+        ++dumped;
+        const uint32_t at = uint32_t((reader.read_offset() ? reader.read_offset() : reader.capacity()) / 4 - 1);
+        const uint32_t first = at > 32 ? at - 32 : 0, last = std::min(count, at + 28);
+        auto* words = memory_->TranslatePhysical<uint32_t*>(ptr);
+        for (int pass = 0; pass < 2; ++pass) {
+          std::string dump;
+          for (uint32_t i = first; i < last; ++i) {
+            dump += fmt::format(" {}{:08X}", i == at ? ">" : "", memory::load_and_swap<uint32_t>(words + i));
+          }
+          REXGPU_ERROR("**** INDIRECT RINGBUFFER words {}..{} {}:{}", first, last, pass ? "1 ms later" : "now", dump);
+          if (!pass) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      }
       assert_always();
       break;
     }
@@ -899,8 +924,11 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
 
   uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
   if (reader->read_count() < count * sizeof(uint32_t)) {
-    REXGPU_ERROR("ExecutePacketType0 overflow (read count {:08X}, packet count {:08X})",
-                 reader->read_count(), count * sizeof(uint32_t));
+    REXGPU_ERROR(
+        "ExecutePacketType0 overflow (read count {:08X}, packet count {:08X}, header {:08X}, "
+        "read offset {:08X}, write offset {:08X}, capacity {:08X})",
+        reader->read_count(), count * sizeof(uint32_t), packet, reader->read_offset(),
+        reader->write_offset(), reader->capacity());
     return false;
   }
 
@@ -940,8 +968,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
   auto data_start_offset = reader->read_offset();
 
   if (reader->read_count() < count * sizeof(uint32_t)) {
-    REXGPU_ERROR("ExecutePacketType3 overflow (read count {:08X}, packet count {:08X})",
-                 reader->read_count(), count * sizeof(uint32_t));
+    REXGPU_ERROR(
+        "ExecutePacketType3 overflow (read count {:08X}, packet count {:08X}, header {:08X}, "
+        "opcode {:02X}, read offset {:08X}, write offset {:08X}, capacity {:08X})",
+        reader->read_count(), count * sizeof(uint32_t), packet, opcode, reader->read_offset(),
+        reader->write_offset(), reader->capacity());
     return false;
   }
 
@@ -1033,6 +1064,12 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
       break;
     case PM4_VIZ_QUERY:
       result = ExecutePacketType3_VIZ_QUERY(reader, packet, count);
+      break;
+    case PM4_WAIT_IB_PFD_COMPLETE:
+      // Waits for earlier INDIRECT_BUFFER_PFD base and size writes. No wait is
+      // needed since we process indirect buffers synchronously.
+      reader->AdvanceRead(count * sizeof(uint32_t));
+      result = true;
       break;
 
     case PM4_SET_BIN_MASK_LO: {
@@ -1133,6 +1170,8 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, 
   return true;
 }
 
+uint32_t g_last_swap[9] = {};
+
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, uint32_t packet,
                                                   uint32_t count) {
   SCOPE_profile_cpu_f("gpu");
@@ -1165,6 +1204,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
   uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
   reader->AdvanceRead((count - 4) * sizeof(uint32_t));
 
+  g_last_swap[0] = frontbuffer_ptr;
+  g_last_swap[1] = frontbuffer_width;
+  g_last_swap[2] = frontbuffer_height;
+  std::memcpy(&g_last_swap[3], &register_file_->values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 6 * sizeof(uint32_t));
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
 
   ++counter_;

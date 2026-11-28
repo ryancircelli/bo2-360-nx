@@ -132,6 +132,10 @@ class XSocket : public XObject {
   bool ReceivePending() const { return !receive_done_.load(std::memory_order_acquire); }
   bool is_datagram() const { return type_ == X_SOCK_DGRAM; }
   X_STATUS GetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t* optlen);
+  // Save points: a new host socket with the same kind, options and bound port (queued packets are dropped).
+  bool Save(stream::ByteStream* stream) override;
+  static object_ref<XSocket> Restore(KernelState* kernel_state, stream::ByteStream* stream);
+
   X_STATUS SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen);
   X_STATUS IOControl(uint32_t cmd, uint8_t* arg_ptr);
 
@@ -215,11 +219,14 @@ bool TitleAddress(uint32_t* ip);
 bool IsSelf(uint32_t ip);
 bool OnLan(uint32_t ip);
 // Titles bind fixed ports below 1024 (BO2: 1000 and 1001), which Horizon refuses to unprivileged processes. Such a
-// port moves up by net_system_port_offset on every peer, in binds, destinations and reported sources alike.
+// port moves up by net_system_port_offset on every peer, in binds, destinations and reported sources alike. With
+// REX_INSTANCE set, instance i adds i * net_instance_port_stride, so copies on one machine never collide (the System
+// Link port 3074 moves the same way). See instance_ports.h.
 uint16_t HostPort(uint16_t guest_port);
+uint16_t HostPortFor(uint16_t guest_port, int instance);
 uint16_t GuestPort(uint16_t host_port);
-// Port offset of instance 0 (net_system_port_offset less this process's 16-port instance stride).
-int InstancePortBase();
+// Also names the local instance that sent from host_port (-1 when none).
+uint16_t GuestPort(uint16_t host_port, int* instance);
 // The net_system_link_trace lines (ip in host byte order, the title's port).
 void TraceSend(uint32_t ip, uint16_t guest_port, int bytes, int error);
 void TraceReceive(uint32_t ip, uint16_t guest_port, int bytes);

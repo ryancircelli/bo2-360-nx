@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -599,6 +601,29 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
       const auto* ctx = thread_state->context();
       REXSYS_ERROR("  AV PPC r1={:08X} r3={:08X} r4={:08X} r5={:08X} lr={:08X}",
                    ctx->r1.u32, ctx->r3.u32, ctx->r4.u32, ctx->r5.u32, ctx->lr);
+      // A bad pointer is usually a field of the object in r3/r4/r30/r31: show what those point at, so one log
+      // tells a never-loaded field from freed or overwritten memory.
+      const std::pair<const char*, uint32_t> pointers[] = {
+          {"r3", ctx->r3.u32}, {"r4", ctx->r4.u32}, {"r30", ctx->r30.u32}, {"r31", ctx->r31.u32}};
+      for (const auto& [name, address] : pointers) {
+        // The read below must never fault: only a committed readable page, 32 bytes that stay inside it.
+        BaseHeap* pointee_heap =
+            av_n < 3 && address >= 0x10000 && (address & 0xFFF) <= 0x1000 - 32 ? LookupHeap(address) : nullptr;
+        memory::HeapAllocationInfo info{};
+        if (!pointee_heap || !pointee_heap->QueryRegionInfo(address & ~0xFFFu, &info) ||
+            !(info.state & memory::kMemoryAllocationCommit) || !(info.protect & memory::kMemoryProtectRead)) {
+          continue;
+        }
+        // Physical memory is read through the raw view, which the GPU's page watches never protect.
+        const uint32_t physical_address = GetPhysicalAddress(address);
+        const auto* words = physical_address != UINT32_MAX
+                                ? TranslatePhysical<const rex::be<uint32_t>*>(physical_address)
+                                : TranslateVirtual<const rex::be<uint32_t>*>(address);
+        REXSYS_ERROR("  AV {}={:08X}: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}", name,
+                     address, uint32_t(words[0]), uint32_t(words[1]), uint32_t(words[2]),
+                     uint32_t(words[3]), uint32_t(words[4]), uint32_t(words[5]), uint32_t(words[6]),
+                     uint32_t(words[7]));
+      }
     }
     return false;
   }
@@ -867,6 +892,13 @@ bool Memory::InitializeFunctionTable(uint32_t code_base, uint32_t code_size, uin
   });
 
   return true;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> Memory::FunctionTableRanges() const {
+  std::lock_guard lock(function_tables_mutex_);
+  std::vector<std::pair<uint32_t, uint32_t>> out;
+  for (auto& t : function_tables_) out.push_back({t.table_base, (t.code_size + t.thunk_reserve) * 2});
+  return out;
 }
 
 bool Memory::DestroyFunctionTable(uint32_t code_base) {
@@ -1231,8 +1263,22 @@ BaseHeap::RewindState BaseHeap::CaptureRewindState() {
   return state;
 }
 
+namespace {
+// diag REX_HEAP_WATCH=ADDR: backtrace of every page-table wipe/release that covers ADDR
+void HeapWatch(const char* what, uint32_t lo, uint64_t size) {
+  static const char* w = std::getenv("REX_HEAP_WATCH");
+  if (!w) return;
+  const uint32_t a = uint32_t(std::strtoul(w, nullptr, 16));
+  if (a < lo || a - lo >= size) return;
+  std::fprintf(stderr, "[heap-watch] %s %08X size %llX covers %08X\n", what, lo, (unsigned long long)size, a);
+  void* bt[24];
+  backtrace_symbols_fd(bt, backtrace(bt, 24), 2);
+}
+}  // namespace
+
 void BaseHeap::Rewind(const RewindState& state) {
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  HeapWatch("Rewind", heap_base_, uint64_t(page_table_.size()) << page_size_shift_);
   assert_true(state.pages.size() == page_table_.size());
   for (size_t i = 0; i < page_table_.size(); ++i) {
     page_table_[i].qword = state.pages[i];
@@ -1346,6 +1392,7 @@ bool BaseHeap::Restore(stream::ByteStream* stream) {
 
 void BaseHeap::Reset() {
   // TODO(DrChat): protect pages.
+  HeapWatch("Reset", heap_base_, uint64_t(page_table_.size()) << page_size_shift_);
   std::memset(page_table_.data(), 0, sizeof(PageEntry) * page_table_.size());
   // TODO(Triang3l): Remove access callbacks from pages if this is a physical
   // memory heap.
@@ -1743,6 +1790,16 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
 
   // Perform table change.
   uint32_t end_page_number = base_page_number + base_page_entry.region_page_count - 1;
+  if (const char* w = std::getenv("REX_HEAP_WATCH")) {  // diag: who releases the region holding this address
+    const uint32_t a = uint32_t(std::strtoul(w, nullptr, 16));
+    const uint32_t lo = heap_base_ + (base_page_number << page_size_shift_);
+    if (a >= lo && a - lo < (base_page_entry.region_page_count << page_size_shift_)) {
+      std::fprintf(stderr, "[heap-watch] Release %08X size %X covers %08X\n", lo,
+                   base_page_entry.region_page_count << page_size_shift_, a);
+      void* bt[24];
+      backtrace_symbols_fd(bt, backtrace(bt, 24), 2);
+    }
+  }
   for (uint32_t page_number = base_page_number; page_number <= end_page_number; ++page_number) {
     auto& page_entry = page_table_[page_number];
     page_entry.qword = 0;
