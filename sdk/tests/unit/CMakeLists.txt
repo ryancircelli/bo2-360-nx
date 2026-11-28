@@ -137,6 +137,12 @@ target_link_libraries(fpscr_tests PRIVATE
 
 add_test(NAME fpscr_tests COMMAND fpscr_tests)
 
+# Exact fres/vexptefp/vlogefp/... estimates (rexglue 95f546eb), checked against console samples.
+add_executable(estimate_tests ppc/estimate_test.cpp)
+target_include_directories(estimate_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(estimate_tests PRIVATE rex::core Catch2::Catch2WithMain)
+add_test(NAME estimate_tests COMMAND estimate_tests)
+
 add_executable(xthread_tests
     system/xthread_test.cpp
 )
