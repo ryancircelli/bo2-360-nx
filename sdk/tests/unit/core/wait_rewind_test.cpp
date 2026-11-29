@@ -43,3 +43,21 @@ TEST_CASE("Rewind restores the wait queue as captured", "[thread][savepoint]") {
   waiter.join();
   CHECK(result != -1);
 }
+
+TEST_CASE("Waits time out and wake on Set", "[thread]") {
+  auto ev = rt::Event::CreateManualResetEvent(false);
+  auto t0 = std::chrono::steady_clock::now();
+  REQUIRE(rt::Wait(ev.get(), false, 30ms) == rt::WaitResult::kTimeout);
+  REQUIRE(std::chrono::steady_clock::now() - t0 >= 30ms);
+
+  std::atomic<int> woken{0};
+  std::thread a([&] { woken += rt::Wait(ev.get(), false, 10s) == rt::WaitResult::kSuccess; });
+  std::thread b([&] { woken += rt::Wait(ev.get(), false, 10s) == rt::WaitResult::kSuccess; });
+  std::this_thread::sleep_for(20ms);
+  t0 = std::chrono::steady_clock::now();
+  ev->Set();
+  a.join();
+  b.join();
+  REQUIRE(woken == 2);
+  REQUIRE(std::chrono::steady_clock::now() - t0 < 1s);
+}
