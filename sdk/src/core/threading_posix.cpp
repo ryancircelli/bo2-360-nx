@@ -2385,6 +2385,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
   // ucontext_t* of the interrupted state while this thread is parked in the suspend signal handler;
   // null otherwise. Used by the in-process savepoint (GetSuspendedContext).
   std::atomic<void*> suspend_uc_{nullptr};
+  // GuestCodeScope: set while the thread runs game code, the only place the suspend signal may park it.
+  // A signal that lands elsewhere sets suspend_deferred_ and the thread parks on its next entry to game code.
+  volatile sig_atomic_t in_guest_code_ = 0;
+  volatile sig_atomic_t suspend_deferred_ = 0;
 
   /// Uses sem_wait because it may be called from signal handler context.
   void WaitSuspended() {
@@ -2960,6 +2964,8 @@ class PosixThread : public PosixConditionHandle<Thread> {
 
   void WaitSuspended() { handle_.WaitSuspended(); }
   std::atomic<void*>& handle_suspend_uc() { return handle_.suspend_uc_; }
+  volatile sig_atomic_t& handle_in_guest_code() { return handle_.in_guest_code_; }
+  volatile sig_atomic_t& handle_suspend_deferred() { return handle_.suspend_deferred_; }
 };
 
 thread_local PosixThread* current_thread_ = nullptr;
@@ -3100,6 +3106,33 @@ Thread* Thread::GetCurrentThread() {
   return current_thread_;
 }
 
+static void park_if_suspend_deferred(PosixThread* thread) {
+  if (thread->handle_in_guest_code() && thread->handle_suspend_deferred()) {
+    thread->handle_suspend_deferred() = 0;
+    thread->WaitSuspended();  // the token Resume() posts, as in the signal handler
+  }
+}
+
+GuestCodeScope::GuestCodeScope(bool in_guest_code) {
+  PosixThread* thread = current_thread_;
+  if (!thread) {
+    previous_ = -1;
+    return;
+  }
+  previous_ = thread->handle_in_guest_code();
+  thread->handle_in_guest_code() = in_guest_code;
+  park_if_suspend_deferred(thread);
+}
+
+GuestCodeScope::~GuestCodeScope() {
+  PosixThread* thread = current_thread_;
+  if (previous_ < 0 || !thread) {
+    return;
+  }
+  thread->handle_in_guest_code() = previous_;
+  park_if_suspend_deferred(thread);
+}
+
 void* GetSuspendedContext(Thread* thread) {
   auto* pt = dynamic_cast<PosixThread*>(thread);
   return pt ? pt->handle_suspend_uc().load(std::memory_order_acquire) : nullptr;
@@ -3136,6 +3169,12 @@ void set_current_thread_name(const std::string_view name) {
 [[gnu::noinline]] static void suspend_current_thread_from_signal(void* context) {
   PosixThread* thread = current_thread_;
   if (thread) {
+    // In host code the thread may hold an emulator lock (the global critical region, malloc, a log mutex):
+    // parking it there can deadlock the thread that suspended it. NT delivers a suspend only at a safe point.
+    if (!thread->handle_in_guest_code()) {
+      thread->handle_suspend_deferred() = 1;
+      return;
+    }
     thread->handle_suspend_uc().store(context, std::memory_order_release);
     thread->WaitSuspended();
     thread->handle_suspend_uc().store(nullptr, std::memory_order_release);

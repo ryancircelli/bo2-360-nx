@@ -518,4 +518,18 @@ class Thread : public WaitHandle {
 // (POSIX threads only.)
 void* GetSuspendedContext(Thread* thread);
 
+// Marks the calling thread as running game code (true) or host code (false) until the scope ends. A Suspend()
+// from another thread parks a POSIX thread only in game code: in host code it may hold an emulator lock, so the
+// park waits until the thread next enters game code (scope start or end). No-op off POSIX and on host threads.
+class GuestCodeScope {
+ public:
+  explicit GuestCodeScope(bool in_guest_code);
+  ~GuestCodeScope();
+  GuestCodeScope(const GuestCodeScope&) = delete;
+  GuestCodeScope& operator=(const GuestCodeScope&) = delete;
+
+ private:
+  int previous_ = -1;
+};
+
 }  // namespace rex::thread

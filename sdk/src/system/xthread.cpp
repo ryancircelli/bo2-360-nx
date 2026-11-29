@@ -817,7 +817,10 @@ void XThread::Execute() {
   REXSYS_NOISY_DEBUG("XThread::Execute - Calling function at {:08X}", address);
   REXSYS_DEBUG("[thread-lifecycle] enter this={} kernel={} entry={:08X}",
               static_cast<void*>(this), static_cast<void*>(kernel_state_), address);
-  func(*ctx, base);
+  {
+    rex::thread::GuestCodeScope guest_code(true);
+    func(*ctx, base);
+  }
   REXSYS_DEBUG("[thread-lifecycle] returned this={} kernel={} entry={:08X} code={:08X}",
               static_cast<void*>(this), static_cast<void*>(kernel_state_), address, ctx->r3.u32);
 
