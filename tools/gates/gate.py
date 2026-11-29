@@ -1049,7 +1049,7 @@ def queue_gate(a, gate=None, game=None):
             sys.exit('gate loads: loads 2..N need --rewind [--save-at LOGLINE], --savepoint NAME or --reload CMD')
         if not (a.until or a.savepoint):
             sys.exit('gate loads: --until LOGLINE (the line that says the load finished) or --savepoint NAME')
-    timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
+    timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900, 'bench': 900 if a.savepoint else 2400}.get(gate, 900)
     if gate in ('shot', 'drive', 'savefile'):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
@@ -1373,10 +1373,10 @@ def main():
     if a.gate == 'open' and a.secs == 45:
         a.secs = 90
     if a.gate == 'bench':
-        if a.secs == 45:
-            a.secs = 600
         if not (a.route or a.savepoint) and a.game and a.game[0] in BENCH_SAVEPOINT:   # default: start from the save point
             a.savepoint = BENCH_SAVEPOINT[a.game[0]]
+        if a.secs == 45:
+            a.secs = 600 if a.savepoint else 1400   # boot-started NFSMW/FH1 rounds take ~20 min
     if a.gate == 'set':
         a.games, a.game = a.game, None
         return g_set(a)
