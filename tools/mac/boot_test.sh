@@ -2,7 +2,7 @@
 # Boot and performance test for the packed app (or a bare executable). Adapted from peggle1-nx tools/win/boot_test.ps1.
 #
 #   boot_test.sh --app "Black Ops II.app" [--route routes/town_benchmark.route] [--out DIR]
-#                [--pads sdk|game] [--port-offset N] [--reference ref.mp4] [--baseline perf.tsv] [--video] [--open] [--keep-running]
+#                [--reps N] [--pads sdk|game] [--port-offset N] [--reference ref.mp4] [--baseline perf.tsv] [--video] [--open] [--keep-running]
 #   boot_test.sh --exe path/to/bo2zm --data DIR ...      (no app: runs the executable with the data folder)
 #
 # Muted, started minimized, with window activation suppressed so the run does not take focus. The route (routes/*.route)
@@ -16,11 +16,11 @@
 # Exit: 0 pass, 1 regression, compare or log-check failure, 2 setup error, 3 the game crashed or never produced frames.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-app=""; exe=""; data=""; route="$here/routes/smoke.route"; out=""; ref=""; base=""; video=0; useopen=0; keep=0; pads=sdk; strict=0; portoff=${BO2_NET_PORT_OFFSET:-}
+app=""; exe=""; data=""; route="$here/routes/smoke.route"; out=""; ref=""; base=""; video=0; useopen=0; keep=0; pads=sdk; strict=0; portoff=${BO2_NET_PORT_OFFSET:-}; reps=${BENCH_REPS:-}
 while [ $# -gt 0 ]; do case "$1" in
   --app) app="$2"; shift 2;; --exe) exe="$2"; shift 2;; --data) data="$2"; shift 2;; --route) route="$2"; shift 2;;
   --out) out="$2"; shift 2;; --reference) ref="$2"; shift 2;; --baseline) base="$2"; shift 2;;
-  --video) video=1; shift;; --open) useopen=1; shift;; --keep-running) keep=1; shift;; --pads) pads="$2"; shift 2;; --strict) strict=1; shift;; --port-offset) portoff="$2"; shift 2;;
+  --video) video=1; shift;; --open) useopen=1; shift;; --keep-running) keep=1; shift;; --pads) pads="$2"; shift 2;; --strict) strict=1; shift;; --port-offset) portoff="$2"; shift 2;; --reps) reps="$2"; shift 2;;
   *) echo "unknown option $1" >&2; exit 2;; esac; done
 [ -f "$route" ] || { [ -f "$here/routes/$route.route" ] && route="$here/routes/$route.route"; }
 [ -f "$route" ] || { [ -f "$here/routes/$route.route.timed" ] && route="$here/routes/$route.route.timed"; }
@@ -72,6 +72,9 @@ while IFS= read -r line; do
     BO2ZM_TEST_BUTTONS*) [ -n "$v" ] && scripted=1; [ "$pads" = game ] && [ -n "$v" ] && envs+=("${k#REX_}=$v");;
     BO2ZM_*|AUDIO_*|REX_*) [ -n "$v" ] && envs+=("${k#REX_}=$v");; esac
 done < "$route"
+# --reps N (or BENCH_REPS=N, e.g. runq --env BENCH_REPS=3): N bench windows after ONE boot (SDK bench_rounds rewinds the
+# scene each window); one '[bench] json' line per window, abverdict --bench --rounds reads them (queue-job-combining)
+[ -n "$reps" ] && envs+=(BENCH_ROUNDS="$reps")
 envs+=(LOG_LEVEL=info BO2ZM_TEST_EXIT_ON_ERROR=true AUDIO_MUTE=true WINDOW_START_MINIMIZED=true BO2ZM_PERF_LOG="$out/perf.tsv" BO2ZM_CAPTURE_EVERY_S=${CAPTURE_EVERY_S:-15} BO2ZM_CAPTURE_MAX=${CAPTURE_MAX:-60})
 [ "$video" = 1 ] && envs+=(BO2ZM_VIDEO_RGBA="$out/capture.rgba")   # hook for the build agent, see docs/mac/README.md
 fullenv=(); for e in "${envs[@]}"; do fullenv+=("REX_$e"); done

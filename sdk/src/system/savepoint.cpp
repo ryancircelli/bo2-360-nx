@@ -126,8 +126,10 @@ SavepointStats SaveGuestMemory(const std::string& path) {
   auto* mem = ks->memory();
   auto t0 = Clock::now();
   // S2: park every other running guest thread.
+  auto threads = ks->object_table()->GetObjectsByType<XThread>();
   std::vector<object_ref<XThread>> parked;
-  for (auto& t : ks->object_table()->GetObjectsByType<XThread>()) {
+  parked.reserve(threads.size());  // no malloc while a parked thread may hold the malloc lock
+  for (auto& t : threads) {
     if (t->is_guest_thread() && t->is_running() && !XThread::IsInThread(t.get())) {
       // Host-level suspend only: XThread::Suspend also bumps the guest-visible suspend_count,
       // which perturbs guest waits (first run froze the title after resume).
@@ -347,8 +349,10 @@ std::vector<object_ref<XThread>> ParkThreads(KernelState* ks, bool* busy) {
 }
 
 std::vector<object_ref<XThread>> ParkThreadsOnce(KernelState* ks) {
+  auto threads = ks->object_table()->GetObjectsByType<XThread>();
   std::vector<object_ref<XThread>> parked;
-  for (auto& t : ks->object_table()->GetObjectsByType<XThread>()) {
+  parked.reserve(threads.size());  // no malloc while a parked thread may hold the malloc lock
+  for (auto& t : threads) {
     // A thread with several handles is listed once per handle; suspend it only once.
     if (std::any_of(parked.begin(), parked.end(), [&](const auto& p) { return p.get() == t.get(); }))
       continue;

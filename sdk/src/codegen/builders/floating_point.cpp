@@ -267,8 +267,12 @@ bool build_fnmsubs(BuilderContext& ctx) {
 
 bool build_fres(BuilderContext& ctx) {
   ctx.emit_set_flush_mode(false);
-  ctx.println("\t{}.f64 = double(float(1.0 / {}.f64));", ctx.f(ctx.insn.operands[0]),
-              ctx.f(ctx.insn.operands[1]));
+  if (ctx.config().exactVectorMath)
+    ctx.println("\t{}.f64 = rex::ppc::Fres({}.f64);", ctx.f(ctx.insn.operands[0]),
+                ctx.f(ctx.insn.operands[1]));
+  else
+    ctx.println("\t{}.f64 = double(float(1.0 / {}.f64));", ctx.f(ctx.insn.operands[0]),
+                ctx.f(ctx.insn.operands[1]));
   return true;
 }
 

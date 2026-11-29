@@ -155,13 +155,19 @@ bool build_vrsqrtefp(BuilderContext& ctx) {
 
 bool build_vexptefp(BuilderContext& ctx) {
   ctx.emit_set_flush_mode(true);
-  ctx.emit_vec_fp_unary_expr("rex::ppc::vexptefp_ps(simde_mm_load_ps({vA}.f32))");
+  ctx.emit_vec_fp_unary_expr(ctx.config().exactVectorMath
+                                 ? "rex::ppc::Vexptefp(simde_mm_load_ps({vA}.f32))"
+                                 : "rex::ppc::vexptefp_ps(simde_mm_load_ps({vA}.f32))");
   return true;
 }
 
 bool build_vlogefp(BuilderContext& ctx) {
-  // TODO: vectorize
   ctx.emit_set_flush_mode(true);
+  if (ctx.config().exactVectorMath) {
+    ctx.emit_vec_fp_unary_expr("rex::ppc::Vlogefp(simde_mm_load_ps({vA}.f32))");
+    return true;
+  }
+  // TODO: vectorize
   for (size_t i = 0; i < 4; i++)
     ctx.println("\t{}.f32[{}] = log2f({}.f32[{}]);", ctx.v(ctx.insn.operands[0]), i,
                 ctx.v(ctx.insn.operands[1]), i);

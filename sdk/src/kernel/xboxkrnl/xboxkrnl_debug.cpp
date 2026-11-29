@@ -200,7 +200,8 @@ void KeBugCheckEx_entry(u32 code, u32 param1, u32 param2, u32 param3, u32 param4
                 param3, param4);
   fflush(stdout);
   rex::debug::Break();
-  assert_always();
+  // The codegen treats KeBugCheck(Ex) as no-return, and Break returns once its SIGTRAP handler is set.
+  REX_KERNEL_STATE()->TerminateTitle();
 }
 
 void KeBugCheck_entry(u32 code) {
