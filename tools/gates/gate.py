@@ -500,6 +500,8 @@ def g_play(a, G):
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
     recipe = _condition.load(a.route_file)
+    if a.savepoint:   # the saved moment is already gameplay: skip the story-card milestones as the save run did
+        _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
     try:
         if recipe['game'] != a.game:
             raise ValueError('route game differs from the selected game')
@@ -773,7 +775,10 @@ def run_inner(a):
     need_route = a.gate in ('shot', 'drive', 'speedrun', 'save', 'savefile') and not a.savepoint
     if a.gate == 'savefile' and a.game not in _saves.PATTERNS:
         return out_line('FAIL', 'savefile', a.game, 'no verified early title-save path for this game yet', a.out, a.out)
-    if need_route or a.route:
+    # a save point of a condition-route game (ac1, fallout3...) still runs the route's play phase: a static saved moment
+    # with no input would read as FROZEN, and the play phase is what proves movement + camera answer after the load
+    cond_save = bool(a.savepoint) and a.gate == 'drive' and GAMES[a.game]['drive'] and _condition.load(resolve_route(a.game, a.route))
+    if need_route or a.route or cond_save:
         a.route_file = resolve_route(a.game, a.route) if (a.route or GAMES[a.game]['drive']) else None
     if need_route and not a.route_file and a.gate != 'shot':
         return out_line('FAIL', a.gate, a.game, 'no drive route for this game yet (pass --route)', a.out, a.out)
@@ -868,6 +873,8 @@ def queue_gate(a, gate=None, game=None):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
             timeout = int(a.ready_timeout + route_len(route) + 120)
+            if gate == 'drive' and a.savepoint:   # starts in gameplay: load + the 125 s play phase, not the navigation allowance
+                timeout = int(a.ready_timeout + 400)
             if gate == 'save':
                 timeout = int(a.ready_timeout + _condition.load(route).get('navigation_timeout_s', 900) + 300)
             if gate == 'savefile':
