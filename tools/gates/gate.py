@@ -617,7 +617,8 @@ def g_loads(a, G):
     """N loads in one launch, one line each (queue-job-combining). Load 1 is the launch itself (boot route up to --until, or
     the --savepoint fresh load). Loads 2..N: --rewind (in-memory save point taken when --save-at's log line appears, default
     the moment load 1 finished; 'savepoint load' then replays from there, e.g. --save-at "Local lobby open" replays the map
-    load itself), or --reload CMD (a control command). Each load must reach --until again (rewind without --save-at: no wait),
+    load itself), or --reload CMD (a control command). 11-28: an in-process rewind of BO2 (apps-w5, in a Town match) aborts
+    the game (std::terminate in a guest thread's condition wait right after 'savepoint load'); fresh --savepoint launches work. Each load must reach --until again (rewind without --save-at: no wait),
     then plays --secs and is judged on the log checks + alive + a changing picture. A dead game FAILs the loads left."""
     n, bad = a.reps or 1, 0
     rewind = bool(a.savepoint or a.rewind)
@@ -644,7 +645,8 @@ def g_loads(a, G):
             r = G.ctl('savepoint load' if rewind else a.reload, 120)
             if not r.startswith('ok'):
                 note(i, False, f'reload refused: {r[:120]!r}'); continue
-        reached = G.wait_log(a.until, a.ready_timeout + 600, start=mark) if a.until and not (a.savepoint and i == 1) else G.alive()
+        wait = a.until and not (a.savepoint and i == 1) and not (i > 1 and a.rewind and not a.save_at)  # rewound past --until: no new line
+        reached = G.wait_log(a.until, a.ready_timeout + 600, start=mark) if wait else G.alive()
         t_load = time.monotonic() - t0
         if i == 1 and rewind and not a.save_at:
             r = G.ctl('savepoint save', 120)
