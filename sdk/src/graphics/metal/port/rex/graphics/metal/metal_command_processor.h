@@ -1274,7 +1274,9 @@ class MetalCommandProcessor final : public CommandProcessor {
   // into a CPU-visible buffer, then copied to guest RAM.
   bool MorphReadbackScaled(uint32_t written_address, uint32_t written_length,
                            uint32_t bits_per_pixel,
-                           const char* diag_dump_path = nullptr);
+                           const char* diag_dump_path = nullptr,
+                           MTL::Buffer* encode_into = nullptr,
+                           bool* encoded = nullptr);
   // Diagnostic (FABLE2_DIAG_RESOLVE_DUMP=<dir>, FABLE2_DIAG_RESOLVE_RANGE=
   // <lo>-<hi>): writes each resolve into the range to <dir> as 1x bytes
   // (downscaled at scale > 1). Guest RAM is not written.
@@ -1289,8 +1291,11 @@ class MetalCommandProcessor final : public CommandProcessor {
     uint32_t start;
     uint32_t end;
     uint64_t submission;
+    // Scaled resolves: the 1x bytes, downscaled on the GPU at resolve time
+    // (owned; the shared memory buffer does not hold them).
+    MTL::Buffer* scaled;
   };
-  void ArmReadWatch(uint32_t start, uint32_t length);
+  void ArmReadWatch(uint32_t start, uint32_t length, MTL::Buffer* scaled);
   // A later GPU write (memexport) into watched memory: wait for it too.
   void BumpReadWatch(uint32_t start, uint32_t length);
   void ServeReadWatch(uint32_t start, uint32_t length);

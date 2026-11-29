@@ -10611,17 +10611,37 @@ bool MetalCommandProcessor::IssueCopy() {
     std::memcpy(destination, source, written_length);
     NoteMorphReadback(source, written_address, written_length, false);
   } else if (written_length && read_watch_active_ &&
-             REXCVAR_GET(metal_resolve_readback_max_bytes) <= 0 &&
-             (!texture_cache_->IsDrawResolutionScaled() || resolve_plan.native)) {
-    ArmReadWatch(written_address, written_length);
+             REXCVAR_GET(metal_resolve_readback_max_bytes) <= 0) {
+    MTL::Buffer* scaled = nullptr;
+    bool watch = true;
+    if (texture_cache_->IsDrawResolutionScaled() && !resolve_plan.native) {
+      // shortcut: scaled resolves over 1 MB stay unwatched (each costs a GPU
+      // downscale and a 1x buffer per resolve); raise if a game reads one.
+      watch = written_length <= (1u << 20);
+      if (watch) {
+        scaled = device_->newBuffer(written_length,
+                                    MTL::ResourceStorageModeShared);
+        const FormatInfo* format_info =
+            FormatInfo::Get(uint32_t(copy_info.copy_dest_format));
+        bool encoded = false;
+        if (scaled &&
+            !MorphReadbackScaled(written_address, written_length,
+                                 format_info ? format_info->bits_per_pixel : 32,
+                                 nullptr, scaled, &encoded)) {
+          scaled->release();
+          return false;
+        }
+        if (!encoded) {
+          if (scaled) scaled->release();
+          scaled = nullptr;
+          watch = false;
+        }
+      }
+    }
+    if (watch) ArmReadWatch(written_address, written_length, scaled);
   } else if (written_length &&
              written_length <= uint32_t(std::max(
-                                   0, REXCVAR_GET(metal_resolve_readback_max_bytes) > 0
-                                          ? REXCVAR_GET(metal_resolve_readback_max_bytes)
-                                          // shortcut: scaled resolves are not watched (the
-                                          // 1x copy needs a downscale on the GPU thread); they
-                                          // keep the eager copy of small resolves.
-                                          : (read_watch_active_ ? 65536 : 0)))) {
+                                   0, REXCVAR_GET(metal_resolve_readback_max_bytes)))) {
     // The CPU reads some resolve results (NFSMW: the 64x64 luminance
     // resolve that drives auto-exposure). Copy them back to guest RAM once
     // this command buffer completes, as memexport results are; until then the
@@ -10682,19 +10702,30 @@ bool MetalCommandProcessor::WaitForMorphReadbackSubmission(
   return true;
 }
 
-void MetalCommandProcessor::ArmReadWatch(uint32_t start, uint32_t length) {
+void MetalCommandProcessor::ArmReadWatch(uint32_t start, uint32_t length,
+                                         MTL::Buffer* scaled) {
   start &= SharedMemory::kBufferSize - 1;
   const uint32_t end = uint32_t(
       std::min<uint64_t>(uint64_t(start) + length, SharedMemory::kBufferSize));
   const uint64_t submission = submission_current_;
   auto lock = rex::thread::global_critical_region::AcquireDirect();
-  if (!read_watch_active_) return;
+  if (!read_watch_active_) {
+    if (scaled) scaled->release();
+    return;
+  }
   bool found = false;
   for (ReadWatchRange& r : read_watch_ranges_) {
     if (r.end <= start || r.start >= end) continue;
     // Never copy an older range while this newer write is in flight.
+    // shortcut: an older scaled range that only partly overlaps keeps its own
+    // downscaled bytes and may copy over the newer ones; split ranges if a game
+    // resolves into partly overlapping scaled targets.
     r.submission = submission;
-    found |= r.start == start && r.end == end;
+    if (r.start == start && r.end == end) {
+      found = true;
+      if (r.scaled) r.scaled->release();
+      r.scaled = scaled;
+    }
   }
   if (!found) {
     // shortcut: past 4096 live ranges new resolves go unwatched (the CPU sees
@@ -10705,9 +10736,10 @@ void MetalCommandProcessor::ArmReadWatch(uint32_t start, uint32_t length) {
         logged = true;
         REXLOG_WARN("[read-watch] 4096 ranges watched; new resolves unwatched");
       }
+      if (scaled) scaled->release();
       return;
     }
-    read_watch_ranges_.push_back({start, end, submission});
+    read_watch_ranges_.push_back({start, end, submission, scaled});
   }
   memory_->WatchPhysicalReads(start, end - start, true);
 }
@@ -10739,19 +10771,23 @@ void MetalCommandProcessor::ReadWatchRetireLocked(uint32_t start, uint32_t end,
       ++i;
       continue;
     }
-    if (copy && gpu && guest) {
+    if (copy && guest && (r.scaled || gpu)) {
       // The resolve uploaded its whole extent first and the guest could not
       // write it since (no-access), so a plain copy is exact.
-      std::memcpy(guest + r.start, gpu + r.start, r.end - r.start);
+      std::memcpy(guest + r.start,
+                  r.scaled ? static_cast<const uint8_t*>(r.scaled->contents())
+                           : gpu + r.start,
+                  r.end - r.start);
       read_watch_copied_bytes_ += r.end - r.start;
     }
+    if (r.scaled) r.scaled->release();
     retired.push_back(r);
     read_watch_ranges_[i] = read_watch_ranges_.back();
     read_watch_ranges_.pop_back();
   }
   // Unwatch the 4 KB pages of the request and of retired ranges that no
   // remaining range still needs.
-  if (end != UINT32_MAX) retired.push_back({start, end, 0});
+  if (end != UINT32_MAX) retired.push_back({start, end, 0, nullptr});
   for (const ReadWatchRange& r : retired) {
     uint32_t run = UINT32_MAX;
     const uint32_t last = std::min<uint32_t>(r.end, SharedMemory::kBufferSize);
@@ -10872,7 +10908,9 @@ void MetalCommandProcessor::NoteMorphReadback(const uint8_t* data,
 bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
                                                 uint32_t written_length,
                                                 uint32_t bits_per_pixel,
-                                                const char* diag_dump_path) {
+                                                const char* diag_dump_path,
+                                                MTL::Buffer* encode_into,
+                                                bool* encoded) {
   // Scaled resolve layout (texture_address.xesli): each 1x 32x32 tile becomes
   // scale_x * scale_y group-packed tiles at address * scale_x * scale_y.
   // resolve_downscale (XeniOS, also used by its D3D12/Vulkan readback paths)
@@ -10929,8 +10967,8 @@ bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
   if (!morph_downscale_pipeline_) {
     return true;
   }
-  if (!morph_downscale_buffer_ ||
-      morph_downscale_buffer_->length() < written_length) {
+  if (!encode_into && (!morph_downscale_buffer_ ||
+      morph_downscale_buffer_->length() < written_length)) {
     if (morph_downscale_buffer_) morph_downscale_buffer_->release();
     morph_downscale_buffer_ = device_->newBuffer(
         std::max<size_t>(written_length, size_t(1) << 20),
@@ -10985,10 +11023,15 @@ bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
   encoder->setComputePipelineState(morph_downscale_pipeline_);
   encoder->setBytes(&constants, sizeof(constants), 0);
   encoder->setBuffer(source, source_offset, 1);
-  encoder->setBuffer(morph_downscale_buffer_, 0, 2);
+  encoder->setBuffer(encode_into ? encode_into : morph_downscale_buffer_, 0, 2);
   encoder->dispatchThreadgroups(MTL::Size::Make(tile_count, 1, 1),
                                 MTL::Size::Make(128, 1, 1));
   encoder->endEncoding();
+  if (encode_into) {
+    // [read-watch] the guest copy happens on its first access.
+    if (encoded) *encoded = true;
+    return true;
+  }
 
   if (!WaitForMorphReadbackSubmission(written_address, written_length)) {
     return false;
