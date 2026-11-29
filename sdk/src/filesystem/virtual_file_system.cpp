@@ -145,8 +145,13 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
         return rex::string::utf8_equal_case(normalized_path + "\\", d->mount_path());
       }))
     normalized_path += "\\";
+  // The mount path has to end where a path part ends: "...\Partitioncache0\x" is not a file on
+  // "...\PartitionCache". Without this cache0:/cache1: landed on the cache: device as "0\x".
   auto it = std::find_if(devices_.cbegin(), devices_.cend(), [&](const auto& d) {
-    return rex::string::utf8_starts_with_case(normalized_path, d->mount_path());
+    const auto& mount = d->mount_path();
+    return rex::string::utf8_starts_with_case(normalized_path, mount) &&
+           (mount.empty() || mount.back() == '\\' || normalized_path.size() == mount.size() ||
+            normalized_path[mount.size()] == '\\');
   });
   if (it == devices_.cend()) {
     REXFS_WARN("VFS: '{}' -> [no device]", path);

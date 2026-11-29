@@ -75,6 +75,42 @@ TEST_CASE("Host devices round trip saves truncate overwrite and resolve cache al
   CHECK_FALSE(vfs.ResolvePath("cache:\\renamed.bin"));
 }
 
+TEST_CASE("A device whose mount path is a prefix of another's name does not take its files", "[vfs][host]") {
+  using namespace rex::filesystem;
+  Temp temp;
+  const auto cache = temp.path / "files", cache1 = temp.path / "cache1";
+  std::filesystem::create_directories(cache);
+  std::filesystem::create_directories(cache1);
+  VirtualFileSystem vfs;
+  // Same names and order as Runtime::SetupVfs: cache: first, then cache1:.
+  auto device = std::make_unique<HostPathDevice>("\\Device\\Harddisk0\\PartitionCache", cache, false);
+  REQUIRE(device->Initialize());
+  REQUIRE(vfs.RegisterDevice(std::move(device)));
+  device = std::make_unique<HostPathDevice>("\\Device\\Harddisk0\\Partitioncache1", cache1, false);
+  REQUIRE(device->Initialize());
+  REQUIRE(vfs.RegisterDevice(std::move(device)));
+  REQUIRE(vfs.RegisterSymbolicLink("cache:", "\\Device\\Harddisk0\\PartitionCache"));
+  REQUIRE(vfs.RegisterSymbolicLink("cache1:", "\\Device\\Harddisk0\\Partitioncache1"));
+  FileAction action{};
+  rex::filesystem::File* raw = nullptr;
+  // Halo 3's checkpoint: the drive root, then a folder, then a file in it.
+  REQUIRE(vfs.OpenFile(nullptr, "cache1:\\", FileDisposition::kOpen, FileAccess::kGenericRead, true,
+                       false, &raw, &action) == X_STATUS_SUCCESS);
+  FilePtr(raw).reset();
+  REQUIRE(vfs.OpenFile(nullptr, "cache1:\\autosave\\", FileDisposition::kOpenIf,
+                       FileAccess::kGenericRead, true, false, &raw, &action) == X_STATUS_SUCCESS);
+  FilePtr(raw).reset();
+  REQUIRE(vfs.OpenFile(nullptr, "cache1:\\autosave\\a.temp", FileDisposition::kCreate,
+                       FileAccess::kGenericWrite, false, true, &raw, &action) == X_STATUS_SUCCESS);
+  FilePtr(raw).reset();
+  CHECK(std::filesystem::exists(cache1 / "autosave" / "a.temp"));
+  CHECK(std::filesystem::is_empty(cache));
+  REQUIRE(vfs.OpenFile(nullptr, "cache:\\b.bin", FileDisposition::kCreate, FileAccess::kGenericWrite,
+                       false, true, &raw, &action) == X_STATUS_SUCCESS);
+  FilePtr(raw).reset();
+  CHECK(std::filesystem::exists(cache / "b.bin"));
+}
+
 TEST_CASE("Read-only host devices reject creation and truncation", "[vfs][host]") {
   using namespace rex::filesystem;
   Temp temp;
