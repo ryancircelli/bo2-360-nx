@@ -53,6 +53,8 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #if defined(__APPLE__)
 #include <cstdio>
 
+#include <os/os_sync_wait_on_address.h>
+
 #include <fcntl.h>
 #endif
 #if defined(__SWITCH__)
@@ -1295,11 +1297,9 @@ class PosixConditionBase {
       }
       if (alert_flag) {
         const auto slice_end = now + kAlertablePollSlice;
-        cond_.wait_until(lock, infinite ? slice_end : std::min(deadline, slice_end));
-      } else if (infinite) {
-        cond_.wait(lock);
+        SleepUntil(lock, infinite ? slice_end : std::min(deadline, slice_end));
       } else {
-        cond_.wait_until(lock, deadline);
+        SleepUntil(lock, deadline);
       }
     }
   }
@@ -1442,9 +1442,7 @@ class PosixConditionBase {
     }
   }
 
-  virtual void* native_handle() const {
-    return const_cast<std::condition_variable&>(cond_).native_handle();
-  }
+  virtual void* native_handle() const { return const_cast<PosixConditionBase*>(this); }
 
   bool CaptureRewindState(WaitHandleRewindState* state) {
     state->word = CaptureRewindValue();
@@ -1544,7 +1542,43 @@ class PosixConditionBase {
   uint32_t waiters_ = 0;
   WaitNode* wait_head_ = nullptr;
   WaitNode* wait_tail_ = nullptr;
+#if defined(__APPLE__)
+  // Waits sleep on wake_seq_ (a ulock), not a pthread condition variable: a savepoint rewind resumes threads
+  // captured inside the wait with EINTR, and pthread_cond's user-space sequence words drifted on every rewind
+  // until a wait failed with EINVAL inside the noexcept libc++ wait (std::terminate, BO2 load 3 of 9).
+  // A ulock keeps no user-space count: an interrupted or spurious wake only goes round the caller's loop.
+  std::atomic<uint32_t> wake_seq_{0};
+  void NotifyAll() {
+    wake_seq_.fetch_add(1, std::memory_order_release);
+    os_sync_wake_by_address_all(&wake_seq_, sizeof(wake_seq_), OS_SYNC_WAKE_BY_ADDRESS_NONE);
+  }
+  // Called with mutex_ held, returns with it held; may return early (the caller re-checks its condition).
+  void SleepUntil(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point deadline) {
+    const uint32_t seq = wake_seq_.load(std::memory_order_acquire);
+    lock.unlock();
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+      os_sync_wait_on_address(&wake_seq_, seq, sizeof(wake_seq_), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    } else {
+      const auto left = deadline - std::chrono::steady_clock::now();
+      if (left > std::chrono::steady_clock::duration::zero()) {
+        os_sync_wait_on_address_with_timeout(
+            &wake_seq_, seq, sizeof(wake_seq_), OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
+            uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left).count()));
+      }
+    }
+    lock.lock();
+  }
+#else
   std::condition_variable cond_;
+  void NotifyAll() { cond_.notify_all(); }
+  void SleepUntil(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point deadline) {
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+      cond_.wait(lock);
+    } else {
+      cond_.wait_until(lock, deadline);
+    }
+  }
+#endif
   std::mutex mutex_;
 };
 
@@ -1574,7 +1608,7 @@ class PosixCondition<Event> : public PosixConditionBase {
     } else if (!ReleaseOldestWaiter()) {
       signal_ = true;
     }
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -1595,7 +1629,7 @@ class PosixCondition<Event> : public PosixConditionBase {
       ReleaseOldestWaiter();
     }
     signal_ = false;
-    cond_.notify_all();
+    NotifyAll();
   }
 
  private:
@@ -1612,7 +1646,7 @@ class PosixCondition<Event> : public PosixConditionBase {
       if (!ReleaseOldestWaiter()) {
         signal_ = true;
       }
-      cond_.notify_all();
+      NotifyAll();
     }
   }
   bool signal_;
@@ -1636,7 +1670,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
       *out_previous_count = count_;
     }
     count_ += release_count;
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -1644,7 +1678,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
   inline bool signaled() const override { return count_ > 0; }
   inline void post_execution() override {
     count_--;
-    cond_.notify_all();
+    NotifyAll();
   }
   uint64_t CaptureRewindValue() const override { return count_; }
   void RestoreRewindValue(uint64_t value) override { count_ = uint32_t(value); }
@@ -1670,7 +1704,7 @@ class PosixCondition<Mutant> : public PosixConditionBase {
       --count_;
       // Free to be acquired by another thread
       if (count_ == 0) {
-        cond_.notify_all();
+        NotifyAll();
       }
       return true;
     }
@@ -1714,7 +1748,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
   bool Signal() override {
     std::lock_guard<std::mutex> lock(mutex_);
     signal_ = true;
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -2220,7 +2254,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
       exit_code_ = exit_code;
       signaled_ = true;
-      cond_.notify_all();
+      NotifyAll();
     }
 #endif
     if (is_current_thread) {
@@ -2902,7 +2936,7 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
     std::unique_lock<std::mutex> lock(thread->handle_.mutex_);
     thread->handle_.exit_code_ = 0;
     thread->handle_.signaled_ = true;
-    thread->handle_.cond_.notify_all();
+    thread->handle_.NotifyAll();
   }
 #endif
 
