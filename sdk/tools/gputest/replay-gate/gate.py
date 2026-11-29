@@ -234,6 +234,11 @@ def main():
     t0 = time.time()
     missing = [n for n in names if n not in allt]
     if missing: sys.exit("unknown trace(s): " + ",".join(missing))
+    if os.environ.get("RUNQ_JOB") and not args.direct:
+        # already inside a runq job (someone wrapped replay-gate in `runq submit`): replay inline in THIS job; a nested
+        # submit would hold this slot at 0% CPU while the inner jobs wait in the queue (11-28: 29 h waits)
+        print(f"replay-gate: inside runq job {os.environ['RUNQ_JOB']}: replaying inline", file=sys.stderr)
+        args.direct = True
     if not (args.direct or args.per_trace):
         res = combined(args, names, run)
     else:

@@ -130,3 +130,35 @@ class AllGate(unittest.TestCase):
         rc, _, lines = self.run_all(True)
         self.assertEqual(rc, 1)
         self.assertEqual(lines, dict(boot='PASS', guide='PASS', drive='FAIL'))
+
+
+class LoadsGate(unittest.TestCase):
+    """`loads` (queue-job-combining): one line per load; a crash in load 2 FAILs 2, and load 3 is 'not run'."""
+    def test_per_load_lines(self):
+        import argparse, contextlib, io, tempfile
+        d = tempfile.mkdtemp()
+        class FakeGame:
+            out, log, i, alive_ = d, '', 0, True
+            def wait_ready(self, t): return True
+            def alive(self): return self.alive_
+            def log_text(self): return self.log
+            def wait_log(self, needle, t, start=0): return needle in self.log[start:]
+            def ctl(self, text, timeout=30):
+                if text == 'cmd map_restart':
+                    self.i += 1
+                    self.log += 'player in a match\n' + ('] [error] Guest access violation at 1\n' if self.i == 1 else '')
+                    if self.i == 1: self.alive_ = False
+                return 'ok'
+            def shot(self, name):
+                p = os.path.join(d, name); open(p, 'w').write(name); return p, (50, 50)
+            def stop(self): pass
+        G = FakeGame(); G.log = 'player in a match\n'
+        a = argparse.Namespace(game='bo2', gate='loads', out=d, reps=3, until='player in a match', reload='cmd map_restart',
+                               savepoint=None, secs=0, ready_timeout=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gate.g_loads(a, G)
+        got = open(os.path.join(d, 'loads.txt')).read().splitlines()
+        self.assertEqual(rc, 1)
+        self.assertEqual([l.split()[0] for l in got], ['PASS', 'FAIL', 'FAIL'])
+        self.assertIn('not run', got[2])
+        self.assertIn('2 of 3 loads failed', open(os.path.join(d, 'gate.txt')).read())

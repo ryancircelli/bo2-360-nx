@@ -7,6 +7,8 @@
   gate.py guide   GAME                                    Guide opens and closes (log + XN_SYS_UI), screenshots with overlay
   gate.py all     GAME [--route R]                        boot + guide + drive as ONE queue job (boot is judged inside the guide
                                                           launch, drive is the second launch); the same three gate.txt/gate.json
+  gate.py loads   GAME --reps N (--until LOGLINE [--reload CMD] | --savepoint NAME) [--secs 30]
+                                                          N loads in ONE launch, one result line per load (repro hunts)
   gate.py open    GAME [--secs 90]                        `open -n` Finder-style launch of a scratch clone, fd count < 256
   gate.py set     [GAME ...]                              boot gate for bo2 nfsmw fh1 at once (3 queue slots)
   gate.py speed   GAME --a APP --b APP [--pairs 3]        A/B speed pair(s) through runq perf class + abverdict
@@ -611,6 +613,55 @@ def g_guide(a, G):
     return out_line('PASS' if ok else 'FAIL', 'guide', a.game, facts, os.path.join(a.out, 'shots'), a.out)
 
 
+def g_loads(a, G):
+    """N loads in one launch, one line each (queue-job-combining). Load 1 is the launch itself (boot route up to --until, or
+    the --savepoint fresh load); loads 2..N are `--reload CMD` (a control command, e.g. 'cmd map_restart') waiting for the
+    --until line again, or in-memory save-point rewinds ('savepoint save' once, then 'savepoint load'). Each load then
+    plays --secs and is judged on the log checks + alive + a changing picture. A dead game FAILs the loads left."""
+    n, lines, bad = a.reps or 1, [], 0
+    path = os.path.join(a.out, 'loads.txt')
+    def note(i, ok, facts):
+        nonlocal bad
+        bad += not ok
+        line = f'{"PASS" if ok else "FAIL"} load {a.game} {i}/{n} {facts}'
+        lines.append(line); print(line, flush=True)
+        open(path, 'a').write(line + '\n')
+    if not G.wait_ready(a.ready_timeout):
+        return fail_start(a, G, 'control channel never answered')
+    for i in range(1, n + 1):
+        t0, mark = time.monotonic(), len(G.log_text())
+        if not G.alive():
+            note(i, False, 'not run: the game died in an earlier load'); continue
+        if i > 1:
+            r = G.ctl(a.reload if not a.savepoint else 'savepoint load', 120)
+            if not r.startswith('ok'):
+                note(i, False, f'reload refused: {r[:120]!r}'); continue
+        if a.until and not a.savepoint:
+            reached = G.wait_log(a.until, a.ready_timeout + 600, start=mark if i > 1 else 0)
+        else:
+            reached = G.alive()
+        t_load = time.monotonic() - t0
+        if i == 1 and a.savepoint:
+            r = G.ctl('savepoint save', 120)
+            if not r.startswith('ok'):
+                note(1, False, f'savepoint save refused: {r[:120]!r} (no rewinds possible)'); break
+        p1 = G.shot(f'load{i:02d}a')[0] if reached else None
+        end = time.monotonic() + a.secs
+        while time.monotonic() < end and G.alive():
+            time.sleep(1)
+        alive = G.alive()
+        p2 = G.shot(f'load{i:02d}b')[0] if alive else None
+        crash = CRASH.search(G.log_text()[mark if i > 1 else 0:])
+        frozen = bool(p1 and p2 and open(p1, 'rb').read() == open(p2, 'rb').read())
+        ok = reached and alive and not crash and not frozen
+        facts = f'reached {reached} in {t_load:.0f}s alive {alive} after {a.secs:.0f}s' + (' FROZEN' if frozen else '')
+        if crash:
+            facts += f' LOG {log_hit(crash)}'
+        note(i, ok, facts)
+    G.stop()
+    return out_line('FAIL' if bad else 'PASS', 'loads', a.game, f'{bad} of {n} loads failed (one line per load in loads.txt)', path, a.out)
+
+
 def g_open(a, G):
     # G was started with via_open: a Finder-style launch of the scratch clone (Launch Services open-file limit 256)
     if not G.pid:
@@ -734,7 +785,7 @@ def fail_start(a, G, why):
     return out_line('FAIL', a.gate, a.game, f'{why} (exit {died}) log tail: {tail}', a.out, a.out)
 
 
-INNER = dict(boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile)
+INNER = dict(loads=g_loads, boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile)
 
 
 def run_inner(a):
@@ -762,7 +813,7 @@ def run_inner(a):
             # racing games: hold the throttle so the drive proof sees movement (the saved route's inputs count from boot)
             open(pads, 'w').write(''.join(players) + (GAMES[a.game].get('load_pads', '') + '\n' if GAMES[a.game].get('load_pads') else ''))
             env.setdefault('REX_HID_VIRTUAL_PAD_SCRIPT', pads)
-    need_route = a.gate in ('shot', 'drive', 'speedrun', 'save', 'savefile') and not a.savepoint
+    need_route = a.gate in ('loads', 'shot', 'drive', 'speedrun', 'save', 'savefile') and not a.savepoint
     if a.gate == 'savefile' and a.game not in _saves.PATTERNS:
         return out_line('FAIL', 'savefile', a.game, 'no verified early title-save path for this game yet', a.out, a.out)
     if need_route or a.route:
@@ -773,7 +824,7 @@ def run_inner(a):
         t = a.at or GAMES[a.game]['settle_s']
         a.route_file = os.path.join(a.out, 'guide.route')
         open(a.route_file, 'w').write(f'players = 1\npad1 = {t}-{t + 0.4}:guide, {t + 3}-{t + 3.4}:rb, {t + 6}-{t + 6.4}:lb, {t + 9}-{t + 9.4}:guide\n')
-    seed = a.gate in ('shot', 'drive', 'guide', 'speedrun', 'save', 'savefile') and not a.no_seed
+    seed = a.gate in ('loads', 'shot', 'drive', 'guide', 'speedrun', 'save', 'savefile') and not a.no_seed
     try:
         G = Game(a.app, a.out, a.game, route=a.route_file, ff=a.ff,
                  seed=seed, via_open=(a.gate == 'open'), env=env)
@@ -825,7 +876,7 @@ def g_all(a):
     for d in dirs:
         os.makedirs(d, exist_ok=True)
     b = argparse.Namespace(**vars(a)); b.app = app
-    if a.now:
+    if a.now or os.environ.get('RUNQ_JOB'):
         b.sub = ','.join(dirs)
         return all_inner(b)
     route = resolve_route(a.game, a.route) if (a.route or GAMES[a.game]['drive']) else None
@@ -875,7 +926,7 @@ def default_out(game, gate):
 
 def inner_args(a, out):
     x = ['python3', '-I', os.path.abspath(__file__), '--inner', a.gate, a.game, '--out', '{OUT}', '--app', '{APP}']
-    for k in ('route', 'at', 'ff', 'secs', 'kinds_from', 'scene', 'savepoint'):
+    for k in ('route', 'at', 'ff', 'secs', 'kinds_from', 'scene', 'savepoint', 'reps', 'until', 'reload'):
         if getattr(a, k, None) not in (None, ''):
             x += [f'--{k.replace("_", "-")}', str(getattr(a, k))]
     for e in a.env:
@@ -908,10 +959,15 @@ def queue_gate(a, gate=None, game=None):
     if not a.window and not has_headless(app):
         return out_line('FAIL', gate, game, f'{app} has no off-screen mode (no headless_active marker): a test window would reach the screen and the guard kills it. '
                         'Build the app from origin/headless-test-mode, or pass --window to test a real window', out)
-    if a.now:
+    if a.now or os.environ.get('RUNQ_JOB'):   # inside a runq job already: run here, a nested submit would hold this slot idle
         b.app, b.out = app, out
         return run_inner(b)
-    timeout = {'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
+    if gate == 'loads':
+        if a.reps and a.reps > 1 and not (a.savepoint or a.reload):
+            sys.exit('gate loads: loads 2..N need --reload CMD (with --until) or --savepoint NAME')
+        if not (a.until or a.savepoint):
+            sys.exit('gate loads: --until LOGLINE (the line that says the load finished) or --savepoint NAME')
+    timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
     if gate in ('shot', 'drive', 'savefile'):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
@@ -1185,7 +1241,7 @@ def game_word(game):
 # ----------------------------------------------------------------------------------------------- cli
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
+    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'loads', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
     p.add_argument('game', nargs='*')
     p.add_argument('--app', help='app to test (default: the installed one); for install: the NEW app')
     p.add_argument('--out')
@@ -1203,7 +1259,10 @@ def main():
     p.add_argument('--window', action='store_true', help='allow an app without off-screen mode (a real window; the screen guard may kill it)')
     p.add_argument('--now', action='store_true', help='run inline instead of through runq (debugging only)')
     p.add_argument('--inner', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--sub', help=argparse.SUPPRESS)   # all: the boot,guide,drive result dirs
+    p.add_argument('--sub', help=argparse.SUPPRESS)
+    p.add_argument('--reps', type=int, help='loads: number of loads in the one launch')
+    p.add_argument('--until', help='loads: log text that marks a finished load (e.g. "player in a match")')
+    p.add_argument('--reload', help="loads: control command for loads 2..N (e.g. 'cmd map_restart')")   # all: the boot,guide,drive result dirs
     p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed bo2: deterministic bench instead of fps pairs'), p.add_argument('--no-control-cache', action='store_true')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
     p.add_argument('--allow-loss', action='append', default=[], dest='allow_loss', help='install: loss ids (from the diff) that are intended, comma-separated or repeated'), p.add_argument('--dest'), p.add_argument('--restore-dir', dest='restore_dir'), p.add_argument('--dry-run', action='store_true')

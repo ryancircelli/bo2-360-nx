@@ -20,4 +20,7 @@ echo "$o" | grep -q 'FAIL .*bo2-menu-2633 .*replay rc=7' && echo "$o" | grep -q 
 o=$(DROP=1 "$D/replay-gate" check "$T/build" --only bo2-menu-2633,nfsmw-menu --run-dir "$T/r2" || true)
 [ "$(echo "$o" | grep -c 'combined runq job ended before')" -eq 2 ] || { echo "$o"; echo "selftest FAIL: dead job lists each trace"; exit 1; }
 echo "$o" | grep -q 'RESULT: FAIL' || { echo "selftest FAIL: dead job must FAIL"; exit 1; }
+# inside a runq job (RUNQ_JOB set): replays inline, never submits (DROP=1 would make a submit FAIL every trace)
+o=$(RUNQ_JOB=test DROP=1 "$D/replay-gate" check "$T/build" --only bo2-menu-2633 --run-dir "$T/r3" 2>&1 || true)
+echo "$o" | grep -q 'replaying inline' && echo "$o" | grep -q 'FAIL .*bo2-menu-2633 .*replay rc=7' || { echo "$o"; echo "selftest FAIL: inline inside a job"; exit 1; }
 rm -rf "$T"; echo "selftest PASS"
