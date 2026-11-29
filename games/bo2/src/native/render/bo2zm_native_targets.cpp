@@ -35,7 +35,6 @@
 #include "bo2zm_reflection_demand.h"  // reflection only when it is read
 
 #include "bo2zm_graphics_settings.h"
-#include "../../bo2zm_cheats.h"  // the third-person crosshair on the output
 #include "../../bo2zm_preset.h"  // the preset note on the output
 #include "../../bo2zm_credits.h"  // the home screen's credits line on the output
 #include "../../bo2zm_perf_log.h"  // bo2zm_perf_log: GPU time per frame, GPU name
@@ -7097,12 +7096,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
                                 : "everything in the table, no per-pixel work");
       }
     }
-    bo2zm::native::output::Crosshairs crosshairs;
-    if (ramp_gamma_) {
-      bo2zm::cheats::CrosshairOverlay records[4]{};
-      const int count = bo2zm::cheats::GetCrosshairOverlays(records, 4);
-      crosshairs = bo2zm::native::output::PackCrosshairs(records, count);
-    }
+    bo2zm::native::output::Crosshairs crosshairs{};  // none drawn: the third-person cheat that drew them is gone
     // This slot's fence has completed, so its table and overlay data are idle.
     if (ramp_gamma_) {
       OutputRamp& ramp = ramps_output_[s];

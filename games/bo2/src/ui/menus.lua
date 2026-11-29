@@ -120,24 +120,15 @@ end
 --   A setting item with statusChoice = n has a choice that only reports a state (N/A): left and right skip it, and
 --   while the program shows it the row is a status row.
 -- An item with where = "home" shows only on the home menu's page, where = "game" only in a match's.
--- An item with zm = true is shown only in Zombies: the cheats and the loading video.
+-- An item with zm = true is shown only in Zombies (the loading video).
 -- An item with modes = true picks a mode: it offers the installed modes only, and is left out when one is installed
 -- (state.modeItem).
--- An item with cheat = true works only while CHEATS is on (every setting and button of the cheat pages is one, except
--- those with pref = true). Otherwise a pick or a press shows a message and changes nothing. The DEBUG page has no
--- such lock: DEBUG is a master switch in the program (bo2zm_debug_options.cpp), so its options can be set while it is
--- off and only apply once it is on.
+-- DEBUG is a master switch in the program (bo2zm_debug_options.cpp), so its options can be set while it is off and
+-- only apply once it is on.
 --   {label, hint, setting = "name", choices = {...}}
 --       one of the port's settings (bo2zm_extras.cpp): the menu shows the game dvar bo2zm_<name>_ui, which the
 --       program keeps up to date (0, 1, ... = the choice), and a pick runs "bo2zm_<name> <index>". With values, the
 --       choices are those values instead of 0, 1, ... (DEFAULT GAMEMODE without the modes that are not installed).
---       Cheat settings use bo2zm_p<controller>_<name>_ui and send bo2zm_player <controller> before the command.
---   {label, hint, dvar = "name", choices = {...}, values = {...}, normal = n}
---       one of the game's dvars (the built-in cheats: tools/inspect/dvar_list.py --cheat lists them). values gives
---       each choice's value; choice n (1 if not given) is the game's own and gives the dvar back to the game, any
---       other asks the program to hold the dvar at that value (bo2zm_cheats.cpp: it puts it back after map loads and
---       scripts, whatever sv_cheats is). These engine dvars are shared; bo2zm_hold_<dvar> keeps each pick, which the
---       selector shows (the home menu and the pause menu alike); before the first pick it shows choice n.
 --
 -- The menu script never runs console commands other than the program's own (bo2zm_*), and every function it hands to
 -- the menu system is protected: an error there would reach the game's handler, which resets the menus with
@@ -182,32 +173,6 @@ local ExtrasPages = {
        .. "aims, Space jump, C crouch, R reload/use, 2 weapon swap, G grenade, 1 special grenade, V melee, F sprint, "
        .. "Return pause, Tab scores. Controllers keep working.", setting = "keyboard", choices = OnOff, platform = "pc"},
     {label = "EXPERIMENTAL", hint = "Features still being tested.", page = "experimental", platform = "switch"},
-    {zm = true, section = "CHEATS"},
-    {zm = true, label = "CHEATS", hint = "ON: the cheats work. OFF: normal play; your cheat picks are kept and come back when "
-       .. "you turn CHEATS on.", setting = "cheats", choices = OnOff},
-    {zm = true, label = "GOD MODE", hint = "You take no damage.", setting = "god", choices = OnOff, cheat = true},
-    {zm = true, label = "INFINITE AMMO", hint = "Your clip stays full.", setting = "ammo", choices = OnOff, cheat = true},
-    {zm = true, label = "EXPLOSIVE BULLETS", hint = "Your bullets explode where they hit. The blasts never hurt you.",
-     setting = "explosive", choices = OnOff, cheat = true},
-    {zm = true, label = "NO RECOIL", hint = "Shooting does not kick your aim.", setting = "norecoil", choices = OnOff,
-     cheat = true},
-    {zm = true, label = "GIVE MAX POINTS", hint = "Sets your points to 1,000,000.", action = "max_points", where = "game",
-     cheat = true},
-    {zm = true, label = "GAME SPEED", hint = "Slow motion or fast forward, for everything in the match.",
-     dvar = "timescale", choices = {"VERY SLOW", "SLOW", "NORMAL", "FAST", "VERY FAST"},
-     values = {0.25, 0.5, 1, 1.5, 2}, normal = 3, cheat = true},
-    {zm = true, label = "MOVEMENT", hint = "Speed, jumping, gravity, noclip and UFO.", page = "movement"},
-    {zm = true, label = "CAMERA", hint = "Third person, field of view, the gun and the HUD.", page = "camera"},
-    {zm = true, label = "ZOMBIES", hint = "Make zombies ignore you, freeze them, stop spawns or kill them all.", page = "zombies"},
-    {zm = true, label = "POWER UPS", hint = "Spawn power-ups in front of you. Only the ones this map has appear.",
-     page = "powerups", where = "game"},
-    {zm = true, label = "PERKS", hint = "Get any perk, and keep your perks when you go down.", page = "perks"},
-    {zm = true, label = "WEAPONS", hint = "Get any gun this map has in place of the one in your hands, Pack-a-Punched or not.",
-     page = "weapons", where = "game"},
-    {zm = true, label = "DOORS + POWER", hint = "Open or close every door, turn the power on or off.", page = "doors_power",
-     where = "game"},
-    {zm = true, label = "RESET CHEATS", hint = "Every cheat back to normal play, kept picks too. The combo's settings stay.",
-     action = "reset_cheats"},
     {section = "BUGS"},
     {label = "DEBUG", hint = "Help find a bug: debug presets, mark the log, take screenshots.", page = "debug"},
   },
@@ -224,121 +189,6 @@ local ExtrasPages = {
     {label = "IN USE", setting = "cpu_cores_in_use",
      choices = {"3 CORES", "4 CORES", "3 CORES (NO 4-CORE LAUNCH)", "3 CORES (SWITCHED OFF)"}, status = true},
   },
-  movement = {
-    title = "MOVEMENT",
-    {label = "MOVE SPEED", hint = "How fast you walk and run (each player picks their own).",
-     setting = "speed", choices = {"NORMAL", "FAST", "FASTER", "FASTEST"}},
-    {label = "UNLIMITED SPRINT", hint = "Sprint without running out of breath. For everyone in the match.",
-     dvar = "player_sprintUnlimited", choices = OnOff, values = Off1On},
-    {label = "JUMP HEIGHT", hint = "How high you jump. Use god mode for the high ones: landings hurt.",
-     setting = "jump", choices = {"NORMAL", "HIGH", "HIGHER", "HIGHEST", "INSANE", "EXTREME"}},
-    {label = "FEATHER FALL", hint = "Fall slowly and steer while falling, to glide from a high jump.",
-     setting = "feather", choices = OnOff},
-    {label = "GRAVITY", hint = "Lower gravity makes jumps and falls float. For everyone in the match.",
-     dvar = "bg_gravity", choices = {"MOON", "LOW", "NORMAL", "HIGH"}, values = {150, 400, 800, 1200}, normal = 3},
-    {section = "FLY"},
-    {label = "NOCLIP", hint = "Fly with the stick, triggers for up and down. One fly mode at a time.",
-     setting = "noclip", choices = OnOff},
-    {label = "UFO", hint = "Fly where the camera looks and float to a stop. One fly mode at a time.",
-     setting = "ufo", choices = OnOff},
-    {label = "COLLISION", hint = "Whether walls stop noclip and UFO.",
-     setting = "collision", choices = {"DISABLED", "ENABLED"}, pref = true},
-    {label = "COMBO", hint = "Aim + D-pad Down turns the combo's fly mode on and off (while CHEATS is on).",
-     setting = "combo", choices = {"DISABLED", "ENABLED"}, pref = true},
-    {label = "COMBO SETS", hint = "The fly mode the combo turns on.", setting = "combo_mode", choices = {"NOCLIP", "UFO"},
-     pref = true},
-  },
-  camera = {
-    title = "CAMERA",
-    {label = "THIRD PERSON", hint = "The camera follows you from behind (the game's own third person).",
-     setting = "third", choices = OnOff},
-    {label = "TPP CROSSHAIR", hint = "A crosshair in third person. Aiming moves the camera over your shoulder.",
-     setting = "third_crosshair", choices = {"DISABLED", "WHEN AIMING", "ALWAYS"}, pref = true},
-    {label = "TPP CROSSHAIR TYPE", hint = "The third person crosshair's shape.", setting = "tpp_type",
-     choices = {"DOT", "SMALL CROSS"}, pref = true},
-    {label = "TPP CROSSHAIR COLOR", hint = "The third person crosshair's color.", setting = "tpp_color",
-     choices = {"WHITE", "RED", "GREEN", "CYAN", "YELLOW", "MAGENTA", "ORANGE"}, pref = true},
-    {label = "FIELD OF VIEW", hint = "How wide the camera sees, in degrees. The game's is 65. RESET CHEATS puts it back.",
-     setting = "fov", choices = {"55", "60", "65", "70", "75", "80", "85", "90", "95", "100", "105", "110"}},
-    {label = "GUN", hint = "Show or hide your gun and hands.",
-     dvar = "cg_drawGun", choices = {"SHOWN", "HIDDEN"}, values = {1, 0}},
-    {label = "HUD", hint = "Show or hide the HUD (points, ammo, round).", setting = "hud", choices = {"SHOWN", "HIDDEN"}},
-  },
-  zombies = {
-    title = "ZOMBIES",
-    {label = "ZOMBIES IGNORE YOU", hint = "Zombies leave you alone (each player picks their own).", setting = "zm_ignore",
-     choices = {"DISABLED", "ENABLED"}},
-    {label = "ZOMBIES FREEZE", hint = "Every zombie stops where it is. For everyone in the match.",
-     dvar = "g_ai", choices = {"DISABLED", "ENABLED"}, values = {1, 0}},
-    {label = "STOP SPAWNS", hint = "No new zombies appear. The round waits until spawns are back. For everyone in the match.",
-     setting = "zm_nospawn", choices = {"DISABLED", "ENABLED"}},
-    {label = "KILL ALL ZOMBIES", hint = "Kills every zombie now. The kills are yours.", action = "kill_zombies",
-     where = "game"},
-    {label = "ROUND", hint = "Pick a round and press A: this round ends and the next one is the round you picked.",
-     setting = "round", choices = RoundChoices, apply = "bo2zm_goto_round", where = "game"},
-  },
-  perks = {
-    title = "PERKS",
-    {label = "KEEP PERKS", hint = "Keep your perks when you go down and get revived (or respawn).",
-     setting = "keep_perks", choices = {"DISABLED", "ENABLED"}},
-    {label = "REMOVE PERKS", hint = "Press A to lose every perk you have.", action = "remove_perks", where = "game"},
-    {label = "CROSS-MAP PERKS", hint = "ENABLED also lists the perks of other maps' machines, marked OTHER MAP: each one "
-       .. "says how much of it works here. Open this page again to see the list change.", setting = "cross_perks",
-     choices = {"DISABLED", "ENABLED"}, pref = true},
-    -- A perk shows when this map has its machine (bo2zm_map_perks_ui), or with CROSS-MAP PERKS; `other` says how
-    -- much of it works on a map without the machine.
-    {label = "JUGGERNOG", hint = "Press A to get it.", action = "perk", arg = "specialty_armorvest", where = "game",
-     other = "Works here (more health), without its HUD icon."},
-    {label = "QUICK REVIVE", hint = "Press A to get it.", action = "perk", arg = "specialty_quickrevive", where = "game",
-     other = "Works here (faster revives; solo: one self-revive), without its HUD icon."},
-    {label = "SPEED COLA", hint = "Press A to get it.", action = "perk", arg = "specialty_fastreload", where = "game",
-     other = "Works here (faster reloads), without its HUD icon."},
-    {label = "DOUBLE TAP", hint = "Press A to get it.", action = "perk", arg = "specialty_rof", where = "game",
-     other = "Works here (faster fire), without its HUD icon."},
-    {label = "STAMIN-UP", hint = "Press A to get it.", action = "perk", arg = "specialty_longersprint", where = "game",
-     other = "Works here (longer sprint), without its HUD icon."},
-    {label = "PHD FLOPPER", hint = "Press A to get it.", action = "perk", arg = "specialty_flakjacket", where = "game",
-     other = "In part: explosions and falls stop hurting you, but the dive-to-prone blast is only in its own map's files."},
-    {label = "DEADSHOT DAIQUIRI", hint = "Press A to get it.", action = "perk", arg = "specialty_deadshot", where = "game",
-     other = "Works here (steadier aim), without its HUD icon."},
-    {label = "MULE KICK", hint = "Press A to get it.", action = "perk", arg = "specialty_additionalprimaryweapon",
-     where = "game", other = "Works here (a third gun), without its HUD icon."},
-    {label = "TOMBSTONE", hint = "Press A to get it.", action = "perk", arg = "specialty_scavenger", where = "game",
-     other = "Does nothing here: its script only runs on a map that has the machine."},
-    {label = "WHO'S WHO", hint = "Press A to get it.", action = "perk", arg = "specialty_finalstand", where = "game",
-     other = "Does nothing here: its script only runs on a map that has the machine."},
-    {label = "ELECTRIC CHERRY", hint = "Press A to get it.", action = "perk", arg = "specialty_grenadepulldeath",
-     where = "game", other = "Does nothing here: its script only runs on a map that has the machine."},
-    {label = "VULTURE AID", hint = "Press A to get it.", action = "perk", arg = "specialty_nomotionsensor", where = "game",
-     other = "Does nothing here: its script is only in Buried's files."},
-  },
-  doors_power = {
-    title = "DOORS + POWER",
-    {label = "OPEN ALL DOORS", hint = "Opens every door and clears every debris pile that is bought, for free "
-       .. "(Mob of the Dead's Afterlife doors too).", action = "doors", arg = "open", where = "game"},
-    {label = "CLOSE ALL DOORS", hint = "Closes every open door the game's way (zombies cannot pass); you can buy them "
-       .. "again. Cleared debris stays cleared (the game removes it), and doors the power opens stay open.",
-     action = "doors", arg = "close", where = "game"},
-    {label = "POWER ON", hint = "Turns the power on: perk machines, Pack-a-Punch and electric doors.", action = "power",
-     arg = "on", where = "game", mapHints = {
-       zm_tomb = "Captures every generator: each zone's perk machines, random perk machine and box come on.",
-       zm_prison = "Mob of the Dead has no power to turn on: its machines always work."}},
-    {label = "POWER OFF", hint = "Turns the power off: perk machines and Pack-a-Punch stop working until POWER ON. "
-       .. "Doors stay as they are.", action = "power", arg = "off", where = "game", mapHints = {
-       zm_tomb = "Every generator is lost to the zombies: each zone's machines and box go off until POWER ON.",
-       zm_prison = "Mob of the Dead has no power to turn off: its machines always work."}},
-    {label = "REMOVE FREE DEBRIS", hint = "Clears what opens without buying it: Buried's barricades that Leroy breaks. "
-       .. "The areas behind them open. Only Buried has them.", action = "debris", arg = "remove", where = "game"},
-    {label = "PUT DEBRIS BACK", hint = "Puts the barricades REMOVE FREE DEBRIS cleared back, solid again (not the ones "
-       .. "Leroy broke: the game deletes those).", action = "debris", arg = "restore", where = "game"},
-  },
-  -- The guns (bo2zm_cheats.cpp's catalog); CreateWeaponsPage builds the page.
-  weapons = {
-    title = "WEAPONS",
-    custom = true,
-  },
-  -- DEBUG (bo2zm_debug_options.cpp): what a player can be asked to turn on to help find a bug. DEBUG is the master
-  -- switch: every setting below can be changed while it is off and applies only while it is on.
   debug = {
     title = "DEBUG",
     {label = "DEBUG", hint = "OFF: the game plays normally, whatever is picked below (you can still set it up). ON: "
@@ -391,60 +241,18 @@ local ExtrasPages = {
   },
   -- A power-up shows when this map includes it (bo2zm_map_powerups_ui). Bonfire Sale is left out because no map
   -- includes it.
-  powerups = {
-    title = "POWER UPS",
-    {label = "NUKE", hint = "Press A to spawn.", action = "powerup", arg = "nuke"},
-    {label = "MAX AMMO", hint = "Press A to spawn.", action = "powerup", arg = "full_ammo"},
-    {label = "INSTA-KILL", hint = "Press A to spawn.", action = "powerup", arg = "insta_kill"},
-    {label = "DOUBLE POINTS", hint = "Press A to spawn.", action = "powerup", arg = "double_points"},
-    {label = "CARPENTER", hint = "Press A to spawn.", action = "powerup", arg = "carpenter"},
-    {label = "FIRE SALE", hint = "Press A to spawn.", action = "powerup", arg = "fire_sale"},
-    {label = "DEATH MACHINE", hint = "Press A to spawn.", action = "powerup", arg = "minigun"},
-    {label = "FREE PERK", hint = "Press A to spawn.", action = "powerup", arg = "free_perk"},
-    {label = "ZOMBIE BLOOD", hint = "Press A to spawn.", action = "powerup", arg = "zombie_blood"},
-    {label = "BONUS POINTS", hint = "Press A to spawn.", action = "powerup", arg = "bonus_points_player"},
-    {label = "RANDOM WEAPON", hint = "Press A to spawn.", action = "powerup", arg = "random_weapon"},
-  },
 }
 
-local ExtrasHint = "Your username, the loading screen video, cheats and debug options."
+local ExtrasHint = "Your username, the loading screen video and debug options."
 
 -- The pages, in a list: the game's HavokScript pairs() saw no keys in ExtrasPages (observed: a pairs loop over it never
 -- ran), so tables are only walked with ipairs over lists.
 -- Every page of ExtrasPages must be here: only these become menus (state.pageBuilders), so a page left out never opens.
-local PageNames = {"main", "scripts", "script_targets", "script_issues", "experimental", "movement", "camera", "zombies",
-                   "powerups", "perks", "debug", "weapons", "doors_power", "purge"}
+local PageNames = {"main", "scripts", "script_targets", "script_issues", "experimental", "debug", "purge"}
 
--- Every setting and button of these pages is a cheat, except preferences (pref = true).
-local CheatPages = {movement = true, camera = true, zombies = true, powerups = true, perks = true,
-                    doors_power = true}
-
--- Whether the space-separated list in a game dvar has name (the program's lists of this map's perks and power-ups,
--- bo2zm_cheats.cpp); an empty list (not known yet) has everything.
-local function ListHas(dvar, name)
-  local list = UIExpression.DvarString(nil, dvar)
-  if list == nil or list == "" then
-    return true
-  end
-  return string.find(" " .. list .. " ", " " .. name .. " ", 1, true) ~= nil
-end
-
--- What an item looks like on this map: false to leave it out, else its label and hint. Perks show when the map has
--- their machine or with CROSS-MAP PERKS (marked OTHER MAP, with what works here); power-ups when the map has them.
+-- What an item looks like on this map: false to leave it out, else its label and hint.
 local function OnThisMap(item, controller)
   if state.worldItem(item) and not state.primaryController(controller) then return false end
-  if item.action == "perk" then
-    if ListHas("bo2zm_map_perks_ui", item.arg) then
-      return item.label, item.hint
-    end
-    if UIExpression.DvarInt(nil, state.playerDvar("cross_perks", controller)) == 1 then
-      return item.label .. " (OTHER MAP)", "Press A to get it. " .. item.other
-    end
-    return false
-  end
-  if item.action == "powerup" and not ListHas("bo2zm_map_powerups_ui", item.arg) then
-    return false
-  end
   -- A map's own note on an item (mapHints, by ui_mapname).
   local mapHint = item.mapHints and item.mapHints[UIExpression.DvarString(nil, "ui_mapname")]
   if mapHint then
@@ -452,27 +260,12 @@ local function OnThisMap(item, controller)
   end
   return item.label or item.section, item.hint
 end
-for _, page in ipairs(PageNames) do
-  if CheatPages[page] then
-    for _, item in ipairs(ExtrasPages[page]) do
-      if not item.section then item.player = true end
-      if not (item.section or item.page or item.pref) then
-        item.cheat = true
-      end
-    end
-  end
-end
-
 -- Page closures keep their controller; shared graphics/debug settings never enter this transport.
 (function()
-  for _, item in ipairs(ExtrasPages.main) do
-    if item.cheat or item.setting == "cheats" or item.action == "reset_cheats" then item.player = true end
-    if item.page == "doors_power" then item.world = true end
-  end
   function state.validController(controller)
     return type(controller) == "number" and controller >= 0 and controller <= 3 and controller % 1 == 0
   end
-  function state.playerItem(item) return item.player == true or item.cheat == true or item.world == true end
+  function state.playerItem(item) return item.player == true or item.world == true end
   function state.worldItem(item)
     return item.world == true or item.dvar ~= nil or item.setting == "round" or item.setting == "zm_nospawn"
       or item.action == "kill_zombies" or item.action == "doors" or item.action == "power" or item.action == "debris"
@@ -500,57 +293,10 @@ end
   end
 end)()
 
--- Every cheat back to normal play: the game's dvars back to the game ("bo2zm_reset_cheats" also releases them in the
--- program, and turns god mode and the fly modes off). The FPS counter, the preset and the combo's settings stay.
-local function ResetCheats(controller)
-  for _, page in ipairs(PageNames) do
-    for _, item in ipairs(ExtrasPages[page]) do
-      if item.dvar and state.primaryController(controller) then
-        state.execPlayer(controller, "bo2zm_release " .. item.dvar .. " " .. tostring(item.values[item.normal or 1]), true)
-      end
-    end
-  end
-  state.execPlayer(controller, "bo2zm_reset_cheats")
-  if state.applyHud then
-    Safely(state.applyHud, controller, false)
-  end
-end
-
 local Actions = {
   scripts_load = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_load") end,
   scripts_unload = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_unload") end,
   scripts_refresh = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_refresh") end,
-  reset_cheats = ResetCheats,
-  max_points = function(controller)
-    state.execPlayer(controller, "bo2zm_max_points")
-  end,
-  kill_zombies = function(controller)
-    state.execPlayer(controller, "bo2zm_kill_zombies", true)
-  end,
-  powerup = function(controller, item)
-    state.execPlayer(controller, "bo2zm_powerup " .. item.arg)
-  end,
-  perk = function(controller, item)
-    state.execPlayer(controller, "bo2zm_perk " .. item.arg)
-  end,
-  remove_perks = function(controller)
-    state.execPlayer(controller, "bo2zm_remove_perks")
-  end,
-  give_weapon = function(controller, item)
-    state.execPlayer(controller, "bo2zm_give_weapon " .. item.arg)
-  end,
-  pap_weapon = function(controller)
-    state.execPlayer(controller, "bo2zm_pap_weapon")
-  end,
-  doors = function(controller, item)
-    state.execPlayer(controller, "bo2zm_doors " .. item.arg, true)
-  end,
-  debris = function(controller, item)
-    state.execPlayer(controller, "bo2zm_debris " .. item.arg, true)
-  end,
-  power = function(controller, item)
-    state.execPlayer(controller, "bo2zm_power " .. item.arg, true)
-  end,
   edit_name = function(controller)
     Engine.ExecNow(controller, "bo2zm_edit_name")
   end,
@@ -719,14 +465,11 @@ local function MessagePopup(menu, controller, text)
   end
 end
 
--- Why an item cannot be used now (CHEATS is off), or nil.
+-- Why an item cannot be used now, or nil.
 local function BlockedText(item, controller)
-  if (item.zm or state.playerItem(item)) and not state.zombies() then return "Cheats are available in Zombies." end
+  if (item.zm or state.playerItem(item)) and not state.zombies() then return "Available in Zombies." end
   if state.worldItem(item) and not state.primaryController(controller) then
     return "Only the local lobby leader can change this."
-  end
-  if item.cheat and UIExpression.DvarInt(nil, state.playerDvar("cheats", controller)) ~= 1 then
-    return "Turn CHEATS on first (the first option under CHEATS in Extras)."
   end
 end
 
@@ -971,11 +714,6 @@ local function AddChoices(menu, selector, controller, item)
         else
           Engine.ExecNow(controller, command)
         end
-        if item.setting == "hud" and state.applyHud then
-          state.applyHud(controller, i == 2 and UIExpression.DvarInt(nil, state.playerDvar("cheats", controller)) == 1)
-        elseif item.setting == "cheats" and state.applyHud then
-          state.applyHud(controller, i == 2 and UIExpression.DvarInt(nil, state.playerDvar("hud", controller)) == 1)
-        end
       end
     end))
   end
@@ -1175,194 +913,6 @@ local function CreatePage(controller, page)
   return menu
 end
 
----------------------------------------------------------------------------------------------------------------------
--- WEAPONS (in a match): the guns this map has (the program's catalog, bo2zm_cheats.cpp: bo2zm_guns_ui_count and
--- bo2zm_guns_ui_<n>, ten "name,key,category,upgradable" each), in a grid of GunColumns x GunRows buttons per page,
--- by category. A gives the gun in place of the one in your hands. Above the grid: PACK-A-PUNCH (one pick for every
--- gun, so the list is not doubled: ON gives the upgraded version; Y switches it too) and PACK-A-PUNCH CURRENT
--- WEAPON. LB and RB change the page. The grid's buttons are linked left and right by the game's own navigation
--- (LUI.UIElement.GamepadButton follows element.navigation[button]; each column's ButtonList links up and down).
----------------------------------------------------------------------------------------------------------------------
--- Only CreateWeaponsPage is used further down (the top level's locals are limited: see the top of the file).
-local CreateWeaponsPage
-do
-  local GunColumns, GunRows = 3, 8
-  local GunsPerPage = GunColumns * GunRows
-  local GunColumnWidth = 300
-  local GunCategoryHints = {pistol = "Pistol", smg = "Submachine gun", rifle = "Assault rifle", shotgun = "Shotgun",
-                            lmg = "Light machine gun", sniper = "Sniper rifle", launcher = "Launcher",
-                            special = "Wonder weapon"}
-  local PapItem = {label = "PACK-A-PUNCH",
-                   hint = "ON: the guns below come Pack-a-Punched (when the gun has an upgrade).",
-                   setting = "give_pap", choices = {"OFF", "ON"}, pref = true, player = true}
-  local PapCurrentItem = {label = "PACK-A-PUNCH CURRENT WEAPON", hint = "Upgrades the gun in your hands.",
-                          action = "pap_weapon", cheat = true}
-
-  local function MapGuns()
-    local guns = {}
-    local count = UIExpression.DvarInt(nil, "bo2zm_guns_ui_count") or 0
-    local part = 0
-    while #guns < count and part < 40 do
-      local text = UIExpression.DvarString(nil, "bo2zm_guns_ui_" .. part) or ""
-      for name, key, category, upgradable in string.gmatch(text, "([%w_]+),([%w_]+),(%a+),(%d)") do
-        table.insert(guns, {name = name, key = key, category = category, upgradable = upgradable == "1"})
-      end
-      part = part + 1
-    end
-    return guns
-  end
-
-  -- The game's name for a gun (its display name's localization), else one made from its internal name. The two
-  -- ballistic knives share one display name: the Bowie one is marked.
-  local function GunLabel(gun)
-    local ok, text = pcall(Engine.Localize, gun.key)
-    if ok and type(text) == "string" and text ~= "" and text ~= gun.key and not string.find(text, "_", 1, true) then
-      if string.find(gun.name, "_bowie", 1, true) then
-        text = text .. " (BOWIE)"
-      end
-      return string.upper(text)
-    end
-    local plain = string.gsub(gun.name, "_zm$", "")
-    return string.upper(plain)
-  end
-
-  function CreateWeaponsPage(controller)
-    local name = PageMenuName("weapons")
-    local menu = CoD.InGameMenu.New(name, controller, ExtrasPages.weapons.title, CoD.isSinglePlayer)
-    menu:setPreviousMenu(PageMenuName("main"))
-    menu.anyControllerAllowed = not InGame()
-    menu:addSelectButton()
-    menu:addBackButton()
-
-    local guns = MapGuns()
-    local pages = math.max(1, math.ceil(#guns / GunsPerPage))
-    local rowHeight = CoD.CoD9Button.Height + (CoD.ButtonList.ButtonSpacing or 0)
-    local hintTop = CoD.Menu.TitleHeight + 3 * rowHeight + 20 + GunRows * rowHeight + 10
-    local hint = CoD.HintText.new({leftAnchor = true, rightAnchor = false, left = 0,
-                                   right = GunColumns * GunColumnWidth,
-                                   topAnchor = true, bottomAnchor = false, top = hintTop,
-                                   bottom = hintTop + CoD.HintText.Height})
-    menu:addElement(hint)
-
-    local head = CoD.ButtonList.new(nil, nil, nil, hint)
-    head:setLeftRight(true, false, 0, CoD.Options and CoD.Options.Width or CoD.ButtonList.DefaultWidth)
-    head:setTopBottom(true, false, CoD.Menu.TitleHeight, CoD.Menu.TitleHeight + 3 * rowHeight + 10)
-    menu:addElement(head)
-    local pap = head:addDvarLeftRightSelector(controller, PapItem.label, ItemDvar(PapItem, controller), PapItem.hint)
-    AddChoices(menu, pap, controller, PapItem)
-    local papCurrent = head:addButton(PapCurrentItem.label, PapCurrentItem.hint)
-    papCurrent:setActionEventName("bo2zm_page_button")
-    papCurrent.bo2zmItem = PapCurrentItem
-    local pageText = head:addText("")
-    pageText:setTopBottom(true, false, 0, CoD.CoD9Button.TextHeight)
-    pageText:setFont(CoD.fonts.Condensed)
-    pageText:setRGB(CoD.trueOrange.r, CoD.trueOrange.g, CoD.trueOrange.b)
-
-    local page = 1
-    local columns = {}
-    local function ShowPage(focus)
-      for _, column in ipairs(columns) do
-        column:close()
-      end
-      columns = {}
-      if #guns == 0 then
-        pageText:setText("THIS MAP'S GUNS ARE NOT KNOWN YET: OPEN THIS PAGE AGAIN IN A MOMENT.")
-        return
-      end
-      pageText:setText("PAGE " .. page .. " OF " .. pages .. (pages > 1 and "   LB / RB: OTHER PAGES" or ""))
-      local grid = {}
-      local first = (page - 1) * GunsPerPage
-      for c = 1, GunColumns do
-        local column = CoD.ButtonList.new(nil, nil, nil, hint)
-        local left = (c - 1) * GunColumnWidth
-        local gridTop = CoD.Menu.TitleHeight + 3 * rowHeight + 20
-        column:setLeftRight(true, false, left, left + GunColumnWidth - 10)
-        column:setTopBottom(true, false, gridTop, gridTop + GunRows * rowHeight)
-        menu:addElement(column)
-        table.insert(columns, column)
-        grid[c] = {}
-        for r = 1, GunRows do
-          local gun = guns[first + (c - 1) * GunRows + r]
-          if gun then
-            local text = (GunCategoryHints[gun.category] or "Gun") .. ". A: get it in place of the gun in your hands"
-              .. (gun.upgradable and " (with PACK-A-PUNCH ON: upgraded)." or " (no Pack-a-Punch upgrade on this map).")
-            local button = column:addButton(GunLabel(gun), text)
-            button:setActionEventName("bo2zm_page_button")
-            button.bo2zmItem = {action = "give_weapon", arg = gun.name, cheat = true}
-            grid[c][r] = button
-          end
-        end
-      end
-      -- Left and right go to the same row of the next column (its last gun when it is shorter); the top row's up goes
-      -- to the buttons above the grid, and their down to the first column.
-      for c = 1, GunColumns do
-        for r, button in ipairs(grid[c]) do
-          local function Neighbour(other)
-            local list = grid[other]
-            return list and (list[r] or list[#list])
-          end
-          button.navigation = button.navigation or {}
-          button.navigation.left = Neighbour(c - 1)
-          button.navigation.right = Neighbour(c + 1)
-        end
-        if grid[c][1] then
-          grid[c][1].navigation.up = papCurrent
-        end
-      end
-      papCurrent.navigation = papCurrent.navigation or {}
-      papCurrent.navigation.down = grid[1][1]
-      if focus and grid[1][1] then
-        papCurrent:processEvent({name = "lose_focus", controller = controller})
-        grid[1][1]:processEvent({name = "gain_focus", controller = controller})
-      end
-    end
-    ShowPage(false)
-
-    local function ChangePage(step)
-      if pages > 1 then
-        page = (page - 1 + step + pages) % pages + 1
-        ShowPage(true)
-      end
-    end
-    menu:addRightButtonPrompt(CoD.ButtonPrompt.new("alt2", "PACK-A-PUNCH", menu, "bo2zm_toggle_pap"))
-    if pages > 1 then
-      menu:addRightButtonPrompt(CoD.ButtonPrompt.new("shoulderr", "NEXT PAGE", menu, "bo2zm_gun_page_next"))
-      menu:addRightButtonPrompt(CoD.ButtonPrompt.new("shoulderl", "PREVIOUS PAGE", menu, "bo2zm_gun_page_prev"))
-    end
-    menu:registerEventHandler("bo2zm_gun_page_next", Protect(function(self, event)
-      if not state.pageController(self, controller, event) then return end
-      ChangePage(1)
-    end))
-    menu:registerEventHandler("bo2zm_gun_page_prev", Protect(function(self, event)
-      if not state.pageController(self, controller, event) then return end
-      ChangePage(-1)
-    end))
-    menu:registerEventHandler("bo2zm_toggle_pap", Protect(function(self, event)
-      if not state.pageController(self, controller, event) then return end
-      local blocked = BlockedText(PapItem, controller)
-      if blocked then
-        MessagePopup(self, event.controller or controller, blocked)
-        return
-      end
-      state.execPlayer(controller,
-        "bo2zm_give_pap " .. (UIExpression.DvarInt(nil, ItemDvar(PapItem, controller)) == 1 and "0" or "1"))
-    end))
-    menu:registerEventHandler("bo2zm_page_button", Protect(function(self, event)
-      if not state.pageController(self, controller, event) then return end
-      local item = event.button.bo2zmItem
-      local blocked = BlockedText(item, controller)
-      if blocked then
-        MessagePopup(self, event.controller or controller, blocked)
-      else
-        Actions[item.action](event.controller or controller, item)
-      end
-    end))
-    pap:processEvent({name = "gain_focus", controller = controller})
-    Log("weapons page: " .. #guns .. " guns, " .. pages .. " pages")
-    return menu
-  end
-end
-
 local function PageBuilder(page)
   return function(controller)
     if page == "scripts" then
@@ -1429,7 +979,7 @@ local function PageBuilder(page)
       end
       ExtrasPages.script_issues = items
     end
-    local menu = Safely(ExtrasPages[page].custom and CreateWeaponsPage or CreatePage, controller, page)
+    local menu = Safely(CreatePage, controller, page)
     if menu then
       return menu
     end
@@ -2596,103 +2146,6 @@ local function PatchOptions(menu, controller)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- The match HUD (ui_mp/t6/hud.lua, LUI.createMenu.HUD): a player's HUD pick keeps their HUD
--- menu transparent, the way the game's own HUD_Hide does (setAlpha(0)). The pause menu and Extras are menus of their
--- own, beside it, and stay visible. The HUD is made by CoD.Menu.NewFromState("HUD", ...) (ui/t6/codmenu.lua sets
--- menuName), so the changes wrap that; a match builds its HUD while the menu system is being rebuilt, before these
--- changes are back, so the HUD is also looked for a few levels down every root. The pick in Extras applies at once
--- (state.applyHud); Install (once a second) and a timer in the HUD keep it applied. The timer alone is not enough: a
--- LUI timer is an animation, and the HUD's stop while the game is paused, which it is while Extras is open. CHEATS
--- off keeps the pick (the menu shows it) but shows the HUD.
----------------------------------------------------------------------------------------------------------------------
-local function HudHiddenPicked(controller)
-  return state.zombies() and state.validController(controller)
-    and UIExpression.DvarInt(nil, state.playerDvar("hud", controller)) == 1
-    and UIExpression.DvarInt(nil, state.playerDvar("cheats", controller)) == 1
-end
-
-local function SetHudHidden(menu, hidden)
-  if hidden then
-    local controller = state.pageController(menu, nil)
-    if controller ~= nil then
-      state.hudWasHidden = state.hudWasHidden or {}
-      state.hudWasHidden[controller] = true
-    end
-    menu:setAlpha(0)
-    if not menu.bo2zmHidden then
-      menu.bo2zmHidden = true
-      Log("match HUD hidden")
-    end
-  elseif menu.bo2zmHidden then
-    menu:setAlpha(1)
-    menu.bo2zmHidden = nil
-    Log("match HUD shown")
-  end
-end
-
-local function PatchHud(menu, controller)
-  if menu.bo2zmHud then
-    SetHudHidden(menu, HudHiddenPicked(state.pageController(menu, nil)))
-    return
-  end
-  menu.bo2zmHud = true
-  Log("match HUD: hiding ready")
-  menu:addElement(LUI.UITimer.new(250, "bo2zm_hud_check", false))
-  menu:registerEventHandler("bo2zm_hud_check", Protect(function(self, event)
-    -- NewFromState runs before HUD's constructor sets its owner. First-snapshot events can change that owner too.
-    SetHudHidden(self, HudHiddenPicked(state.pageController(self, nil)))
-  end))
-  SetHudHidden(menu, HudHiddenPicked(state.pageController(menu, nil)))
-end
-
--- Every open match HUD under element, up to depth levels down: patched, then hidden or shown.
-local function ApplyHudUnder(element, depth, where, controller, hidden)
-  local child = element:getFirstChild()
-  while child do
-    if child.menuName == "HUD" then
-      local owner = state.pageController(child, nil)
-      if owner ~= nil and (controller == nil or owner == controller) then
-        if not child.bo2zmHud then
-          Log("match HUD found under " .. where)
-        end
-        -- Targeted updates must not reconcile another owner's stale published pick.
-        PatchHud(child)
-        SetHudHidden(child, hidden == nil and HudHiddenPicked(owner) or hidden)
-      end
-    elseif depth > 1 then
-      ApplyHudUnder(child, depth - 1, where, controller, hidden)
-    end
-    child = child:getNextSibling()
-  end
-end
-
-local HudRoots = {"UIRoot0", "UIRoot1", "UIRoot2", "UIRoot3", "UIRootFull"}
-
-local function ApplyHud(controller, hidden)
-  local roots = LUI.roots
-  if not roots then
-    return
-  end
-  for _, name in ipairs(HudRoots) do
-    local root = roots[name]
-    if root then
-      ApplyHudUnder(root, 3, name, controller, hidden)
-    end
-  end
-end
-state.applyHud = ApplyHud
-
-local function WrapNewFromState(original)
-  return function(name, ...)
-    local menu = original(name, ...)
-    if name == "HUD" and menu then
-      Safely(PatchHud, menu)
-    end
-    return menu
-  end
-end
-
----------------------------------------------------------------------------------------------------------------------
 -- Test runs (bo2zm_test_start): Zombies uses "<map> <start location> <game type> <mode group>";
 -- Multiplayer uses "<map> <game type>", such as "mp_hijacked dm". Both enter the game's local lobby.
 -- LOCAL opens the map globe (ui_mp/t6/mainmenu.lua, OpenLocalMatchLobby: SelectMapZM in Zombies); there the match is
@@ -3515,7 +2968,6 @@ local function Install()
   WrapField(createMenu, "GraphicsSettings", WrapMenu(PatchGraphicsSettings))
   WrapField(createMenu, "OptionsMenu", WrapMenu(PatchOptions))
   if state.zombies() then
-    WrapField(createMenu, "HUD", WrapMenu(PatchHud))
     WrapField(_G, "HUD_FirstSnapshot_Zombie", state.wrapFirstSnapshot)
     WrapField(createMenu, "SelectMapZM", WrapMenu(TestPickMap))
     WrapField(createMenu, "Loading", WrapLoading)
@@ -3535,20 +2987,9 @@ local function Install()
       createMenu[entry[1]] = entry[2]
     end
   end
-  -- The HUD tree is walked only while the HUD is hidden, and once when it is shown again; new HUDs are patched as
-  -- they are made (WrapNewFromState).
-  if state.zombies() then
-    state.hudWasHidden = state.hudWasHidden or {}
-    for controller = 0, 3 do
-      local hidden = HudHiddenPicked(controller)
-      if hidden or state.hudWasHidden[controller] then ApplyHud(controller, hidden) end
-      state.hudWasHidden[controller] = hidden
-    end
-  end
   local CoD = rawget(_G, "CoD")
   if CoD then
     if state.zombies() then
-      WrapField(CoD.Menu, "NewFromState", WrapNewFromState)
       WrapField(CoD.Menu, "updateBlur", state.wrapUpdateBlur)
       WrapField(CoD.GameRockZombie, "RegisterMoveToNextState", state.wrapHomeMove("rock"))
       WrapField(CoD.Fog, "RegisterMoveToNextState", state.wrapHomeMove("fog"))

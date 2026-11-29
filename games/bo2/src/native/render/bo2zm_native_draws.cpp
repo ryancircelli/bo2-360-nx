@@ -55,7 +55,7 @@
 #include "bo2zm_page_writes.h"  // write stamps for the vertex cache  // PC diagnostics, who writes the lighting volume
 #include "../../bo2zm_volume_writes.h"  // the lighting volume's writer, hooked
 #include "../../bo2zm_gpu_skin.h"  // GPU skinning, the skinning hooks' jobs
-#include "../../bo2zm_cheats.h"  // in a match or not, for the pipeline cache's saves
+#include "../../bo2zm_match.h"  // in a match or not, for the pipeline cache's saves
 #include "../../bo2zm_switch.h"  // CoresInUse, for the precompile's threads
 #include "shaders/bo2zm_gpu_skin_cs.h"
 #if __has_include("bo2zm_native_glow_energy_spirv.h") && __has_include("bo2zm_native_smooth_glow_spirv.h")
@@ -6546,7 +6546,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       pipelines_seen_ = pipelines_no_save_;
       pipeline_new_at_ = now;
     }
-    const bool in_match = bo2zm::cheats::InMatch();
+    const bool in_match = bo2zm::match::InMatch();
     const int mode = REXCVAR_GET(bo2zm_native_pipelines_save_in_match);
     const bool due =
         pipelines_no_save_ && (pipelines_no_save_ >= 64 || now - cache_saved_ >= std::chrono::seconds(60));
@@ -15960,7 +15960,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       bool unused = false;
       if (helper) {
         for (size_t i = n; i-- > 0;) {
-          while (bo2zm::cheats::InMatch() && !prewarm_stop_.load(std::memory_order_relaxed)) {
+          while (bo2zm::match::InMatch() && !prewarm_stop_.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
             ns_waited += 250000000;
           }
@@ -16393,7 +16393,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     for (;;) {
       compile_cv_.wait(lock, [this, helper] {
         return compile_stop_ ||
-               (helper ? compile_queue_.size() >= 2 && !bo2zm::cheats::InMatch() : !compile_queue_.empty());
+               (helper ? compile_queue_.size() >= 2 && !bo2zm::match::InMatch() : !compile_queue_.empty());
       });
       if (compile_stop_) {
         return;
@@ -16421,7 +16421,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
           std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         }
       }
-      bo2zm::preset::NoteFirstVisitCompile();  // a map's first visit: the banner, and the game held (bo2zm_cheats)
+      bo2zm::preset::NoteFirstVisitCompile();  // a map's first visit: the banner, and the game held (bo2zm_match)
       lock.lock();
       compile_done_.push_back(std::move(job));
       compiles_ready_.store(true, std::memory_order_release);

@@ -13,7 +13,7 @@
 
 #include <rex/hook.h>
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_controllers.h"
 #include "bo2zm_preset.h"
 
@@ -77,9 +77,7 @@ REX_HOOK_RAW(sub_827D8A48) {
   pad.before = earlier[user].exchange(pad.buttons, std::memory_order_relaxed);
   pad.aim = base[state + 6] > kTriggerHeld;
   pad.user = user;
-  const int local = bo2zm::cheats::LocalPlayerForController(int(user));
-  uint16_t hide = bo2zm::cheats::IsPrimaryController(int(user)) ? bo2zm::preset::OnPad(pad) : 0;
-  if (local >= 0 && local < 4) hide |= bo2zm::cheats::OnPad(pad, local);
+  uint16_t hide = bo2zm::match::IsPrimaryController(int(user)) ? bo2zm::preset::OnPad(pad) : 0;
   // Local play's controllers: the front end is player 1's, and the lobby's join presses (bo2zm_controllers.cpp).
   const auto edit = bo2zm::controllers::OnPad(pad);
   // Buttons held since the block: hidden until let go.
