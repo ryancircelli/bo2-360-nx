@@ -89,7 +89,7 @@ void VisitInProcessSnapshot(
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr char kMagic[8] = {'R', 'E', 'X', 'S', 'P', '2', 0, 0};
-constexpr uint32_t kVersion = 16;  // 16: XMA decoder state, 15: blocked threads keep FPCR, 14: decommitted 64 KB-heap pages kept, 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
+constexpr uint32_t kVersion = 17;  // 17: IO completion ports, thread APC scratch, timer signal state, 16: XMA decoder state, 15: blocked threads keep FPCR, 14: decommitted 64 KB-heap pages kept, 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
 constexpr uint64_t kArenaSize = 0x120000000ull;  // virtual + physical guest views (xmemory.cpp)
 constexpr uint32_t kEnd = 0x21444E45;  // "END!"
 

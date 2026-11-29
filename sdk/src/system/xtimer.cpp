@@ -142,6 +142,8 @@ bool XTimer::Save(stream::ByteStream* stream) {
   stream->Write<uint32_t>(callback_routine_);
   stream->Write<uint32_t>(callback_routine_arg_);
   stream->Write<uint32_t>(callback_thread_ ? callback_thread_->handle() : 0);
+  rex::thread::WaitHandleRewindState ws;
+  stream->Write<bool>(rex::thread::CaptureWaitHandleRewindState(timer_.get(), &ws) && (ws.word & 1));
   return true;
 }
 
@@ -155,13 +157,17 @@ object_ref<XTimer> XTimer::Restore(KernelState* kernel_state, stream::ByteStream
   uint64_t due = stream->Read<uint64_t>();
   uint32_t period = stream->Read<uint32_t>(), routine = stream->Read<uint32_t>(), arg = stream->Read<uint32_t>();
   uint32_t thread_handle = stream->Read<uint32_t>();
+  if (stream->Read<bool>()) {  // signaled at save (e.g. a fired one-shot nobody consumed yet)
+    rex::thread::WaitHandleRewindState ws;
+    ws.word = 1;
+    rex::thread::RewindWaitHandle(timer->timer_.get(), ws);
+  }
   if (!armed) return timer;
   uint64_t now = chrono::Clock::QueryGuestSystemTime();
   if (due <= now && period) {
     const uint64_t p = uint64_t(period) * 10000;  // guest ms -> 100 ns
     due += ((now - due) / p + 1) * p;
   }
-  // shortcut: a one-shot timer that had already fired comes back unsignaled; fine while no title waits on one.
   if (due <= now) return timer;
   timer->SetTimer(-int64_t(due - now), period, routine, arg, false);
   auto thread = kernel_state->object_table()->LookupObject<XThread>(thread_handle);
