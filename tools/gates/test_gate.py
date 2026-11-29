@@ -80,8 +80,7 @@ class HeadlessMarker(unittest.TestCase):
 
 class GameTable(unittest.TestCase):
     def test_every_gate_game_has_a_gameplay_rule(self):
-        # me2 has a menu route only; halo3/fallout3 are boot/open only until gate-routes-newgames lands: their drive gates fail closed.
-        self.assertEqual(sorted(set(gate.GAMES) - set(driving.GAMES) - {'me2', 'halo3', 'fallout3'}), [], 'drive would fail closed for these: add a rule')
+        self.assertEqual(sorted(set(gate.GAMES) - set(driving.GAMES)), [], 'drive would fail closed for these: add a rule')
 
     def test_drive_routes_exist(self):
         for game, g in gate.GAMES.items():
@@ -95,3 +94,71 @@ class GameTable(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AllGate(unittest.TestCase):
+    """`all` (queue-job-combining): two launches in one job, three result files; a dying drive keeps boot + guide."""
+    def run_all(self, drive_dies):
+        import argparse, contextlib, io, tempfile
+        d = tempfile.mkdtemp()
+        dirs = [os.path.join(d, g) for g in gate.ALL_GATES]
+        seen = []
+        def fake_inner(b):
+            seen.append((b.gate, b.out, b.route, getattr(b, 'boot_first', None) and b.boot_first.gate))
+            if b.gate == 'guide':
+                gate.out_line('PASS', 'boot', b.game, 'x', b.boot_first.out, b.boot_first.out)
+            if b.gate == 'drive' and drive_dies:
+                raise SystemExit('game died')
+            return gate.out_line('PASS', b.gate, b.game, 'x', b.out, b.out)
+        a = argparse.Namespace(game='bo2', gate='all', route='town4', at=5, env=[], sub=','.join(dirs))
+        old, gate.run_inner = gate.run_inner, fake_inner
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gate.all_inner(a)
+        finally:
+            gate.run_inner = old
+        lines = {g: open(os.path.join(p, 'gate.txt')).read().split()[0] for g, p in zip(gate.ALL_GATES, dirs)}
+        return rc, seen, lines
+
+    def test_two_launches_three_results(self):
+        rc, seen, lines = self.run_all(False)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(s[0], s[2], s[3]) for s in seen], [('guide', None, 'boot'), ('drive', 'town4', None)])
+        self.assertEqual(lines, dict(boot='PASS', guide='PASS', drive='PASS'))
+
+    def test_dead_drive_keeps_boot_and_guide(self):
+        rc, _, lines = self.run_all(True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(lines, dict(boot='PASS', guide='PASS', drive='FAIL'))
+
+
+class LoadsGate(unittest.TestCase):
+    """`loads` (queue-job-combining): one line per load; a crash in load 2 FAILs 2, and load 3 is 'not run'."""
+    def test_per_load_lines(self):
+        import argparse, contextlib, io, tempfile
+        d = tempfile.mkdtemp()
+        class FakeGame:
+            out, log, i, alive_ = d, '', 0, True
+            def wait_ready(self, t): return True
+            def alive(self): return self.alive_
+            def log_text(self): return self.log
+            def wait_log(self, needle, t, start=0): return needle in self.log[start:]
+            def ctl(self, text, timeout=30):
+                if text == 'cmd map_restart':
+                    self.i += 1
+                    self.log += 'player in a match\n' + ('] [error] Guest access violation at 1\n' if self.i == 1 else '')
+                    if self.i == 1: self.alive_ = False
+                return 'ok'
+            def shot(self, name):
+                p = os.path.join(d, name); open(p, 'w').write(name); return p, (50, 50)
+            def stop(self): pass
+        G = FakeGame(); G.log = 'player in a match\n'
+        a = argparse.Namespace(game='bo2', gate='loads', out=d, reps=3, until='player in a match', reload='cmd map_restart',
+                               savepoint=None, rewind=False, save_at=None, secs=0, ready_timeout=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gate.g_loads(a, G)
+        got = open(os.path.join(d, 'loads.txt')).read().splitlines()
+        self.assertEqual(rc, 1)
+        self.assertEqual([l.split()[0] for l in got], ['PASS', 'FAIL', 'FAIL'])
+        self.assertIn('not run', got[2])
+        self.assertIn('2 of 3 loads failed', open(os.path.join(d, 'gate.txt')).read())
