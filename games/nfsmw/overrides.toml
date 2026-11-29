@@ -8,6 +8,10 @@
 setjmp_address = 0x826BF180
 longjmp_address = 0x826BCD30
 
+# 4K physical pages from 0xC0000000, no 0xE0000000 fix-up on guest accesses (phys-offset-removal:
+# -16.2% CPU work per 1000 draws, boot + drive gates pass).
+no_phys_alias = true
+
 [functions]
 
 # --- Standalone thunks the analyzer never claimed -----------------------------
