@@ -604,7 +604,8 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
       // A bad pointer is usually a field of the object in r3/r4/r30/r31: show what those point at, so one log
       // tells a never-loaded field from freed or overwritten memory.
       const std::pair<const char*, uint32_t> pointers[] = {
-          {"r3", ctx->r3.u32}, {"r4", ctx->r4.u32}, {"r30", ctx->r30.u32}, {"r31", ctx->r31.u32}};
+          {"r3-32", ctx->r3.u32 - 32}, {"r3", ctx->r3.u32}, {"r4", ctx->r4.u32}, {"r30", ctx->r30.u32},
+          {"r31", ctx->r31.u32}};  // r3-32: where foreign bytes in the object start
       for (const auto& [name, address] : pointers) {
         // The read below must never fault: only a committed readable page, 32 bytes that stay inside it.
         BaseHeap* pointee_heap =
