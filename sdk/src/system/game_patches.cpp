@@ -570,6 +570,30 @@ bool SetEnabled(size_t id, bool on, std::string* why) {
   return true;
 }
 
+void HoldEnabled() {
+  auto& s = S();
+  std::unique_lock lock(s.mutex, std::try_to_lock);
+  if (!lock || !s.memory) return;
+  for (const auto& l : s.live) {
+    if (!l->on || l->flag) continue;
+    for (size_t i = 0; i < l->patch->writes.size(); ++i) {
+      const auto& w = l->patch->writes[i];
+      const uint8_t* p = s.memory->TranslateVirtual(w.address);
+      if (!std::memcmp(p, w.bytes.data(), w.bytes.size())) continue;
+      l->saved[i].assign(p, p + w.bytes.size());
+      WriteBytes(*l, w.address, w.bytes.data(), w.bytes.size());
+    }
+  }
+}
+
+std::vector<uint8_t> Peek(uint32_t address, size_t size) {
+  auto& s = S();
+  std::lock_guard lock(s.mutex);
+  if (!s.memory || !size || !Committed(s.memory, address, size)) return {};
+  const uint8_t* p = s.memory->TranslateVirtual(address);
+  return {p, p + size};
+}
+
 std::vector<std::string> ModuleSummary() {
   auto& s = S();
   std::lock_guard lock(s.mutex);

@@ -1,0 +1,109 @@
+title_name = "Call of Duty: Black Ops II"
+title_id = "415608C3"
+hash = "5699D5C3866AD7DF" # default_mp.xex, title update 18
+# Black Ops II Zombies cheats, written for this port (bo2-mac-port). Values in writable memory are held:
+# while a cheat is on, the port writes it again whenever the game changes it.
+
+[[patch]]
+    name = "God Mode"
+    desc = "Players 1-4 take no damage (the invulnerable flag on each player, held on through respawns)."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x83551A28
+        value = 0x00000005
+
+    [[patch.be32]]
+        address = 0x83557220
+        value = 0x00000005
+
+    [[patch.be32]]
+        address = 0x8355CA18
+        value = 0x00000005
+
+    [[patch.be32]]
+        address = 0x83562210
+        value = 0x00000005
+
+[[patch]]
+    name = "Lots of Points"
+    desc = "Players 1-4 points held at 500,000."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x83556FD8
+        value = 500000
+
+    [[patch.be32]]
+        address = 0x8355C7D0
+        value = 500000
+
+    [[patch.be32]]
+        address = 0x83561FC8
+        value = 500000
+
+    [[patch.be32]]
+        address = 0x835677C0
+        value = 500000
+
+[[patch]]
+    name = "Faster Movement"
+    desc = "Move speed 300 instead of 190 (g_speed)."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x83C39838
+        value = 300
+
+[[patch]]
+    name = "Low Gravity"
+    desc = "Gravity 250 instead of 800 (bg_gravity): longer, floatier jumps."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.f32]]
+        address = 0x83C44398
+        value = 250.0
+
+[[patch]]
+    name = "High Jump"
+    desc = "Jump height 150 instead of 39 (jump_height)."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.f32]]
+        address = 0x83C45B98
+        value = 150.0
+
+[[patch]]
+    name = "Wide Field of View"
+    desc = "Field of view 90 instead of 65 (cg_fov)."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.f32]]
+        address = 0x83C59F98
+        value = 90.0
+
+[[patch]]
+    name = "Unlimited Ammo"
+    desc = "Firing never uses ammo: the game's ammo-use step takes 0 rounds. A code patch: the app must be built with this pack."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x826BE6FC # neg r31,r11 -> li r31,0
+        value = 0x3BE00000
+
+[[patch]]
+    name = "No Zombie Spawns"
+    desc = "No new zombies appear: the script call that spawns an actor does nothing. Zombies already up stay. A code patch: the app must be built with this pack."
+    author = "bo2-mac-port"
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x823696B8 # spawnactor entry: mflr r12 -> blr
+        value = 0x4E800020

@@ -100,6 +100,12 @@ void OnModuleLoaded(memory::Memory* memory, const runtime::XexModule& xex, uint3
 std::vector<Entry> List();
 // Turns a patch on or off now and saves the choice. False (and *why) when it cannot be applied.
 bool SetEnabled(size_t id, bool on, std::string* why = nullptr);
+// Once per frame: an enabled data patch whose bytes the game has since overwritten (a value in writable memory,
+// such as a setting the game re-applies) is written again; its saved bytes take the game's value, so off restores that.
+void HoldEnabled();
+// Guest memory at a mapped address (empty when not mapped), for logs and test tools.
+std::vector<uint8_t> Peek(uint32_t address, size_t size);
+
 // "<module> <TITLEID> <HASH>" lines for the loaded modules (Guide info, logs).
 std::vector<std::string> ModuleSummary();
 

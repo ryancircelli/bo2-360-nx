@@ -15,6 +15,7 @@
 #include <rex/cvar.h>
 #include <rex/input/input_record.h>
 #include <rex/input/script/script_input_driver.h>
+#include <rex/system/game_patches.h>
 #include <rex/system/patch.h>
 #include <rex/system/savepoint.h>
 
@@ -129,12 +130,48 @@ std::string Record(const std::string& args) {
          std::to_string(samples.empty() ? 0 : samples.front().ms);
 }
 
+// gamepatch [list] | on N | off N: the patch-file entries the Guide's Patches / Cheats page shows.
+std::string GamePatch(const std::string& args) {
+  auto [verb, rest] = Split(args);
+  const auto list = patches::List();
+  if (verb.empty() || verb == "list") {
+    std::ostringstream out;
+    out << "ok " << list.size() << " patches;";
+    for (const auto& e : list) out << " [" << e.id << (e.on ? " on" : " off") << (e.available ? "" : " n/a") << "] " << e.title << ";";
+    return out.str();
+  }
+  if (verb != "on" && verb != "off") return "error usage: gamepatch [list] | on N | off N";
+  char* end = nullptr;
+  const unsigned long id = std::strtoul(rest.c_str(), &end, 10);
+  if (rest.empty() || (end && *end)) return "error usage: gamepatch on|off N";
+  std::string why;
+  if (!patches::SetEnabled(id, verb == "on", &why)) return "error " + (why.empty() ? std::string("no patch ") + rest : why);
+  return "ok " + verb + " " + rest;
+}
+
+// peek ADDR [N]: guest bytes in hex (N up to 256, default 4).
+std::string Peek(const std::string& args) {
+  auto [a, n] = Split(args);
+  char* end = nullptr;
+  const unsigned long addr = std::strtoul(a.c_str(), &end, 16);
+  const unsigned long size = n.empty() ? 4 : std::strtoul(n.c_str(), nullptr, 10);
+  if (a.empty() || (end && *end) || !size || size > 256) return "error usage: peek HEXADDR [N]";
+  const auto bytes = patches::Peek(uint32_t(addr), size);
+  if (bytes.empty()) return "error not mapped";
+  std::string out = "ok ";
+  static const char* hex = "0123456789abcdef";
+  for (uint8_t b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; }
+  return out;
+}
+
 }  // namespace
 
 std::string LiveControlCommand(const std::string& command, const std::string& args) {
   if (command == "cvar") return Cvar(args);
   if (command == "cmd") return Cmd(args);
   if (command == "patch") return Patch(args);
+  if (command == "gamepatch") return GamePatch(args);
+  if (command == "peek") return Peek(args);
   if (command == "slots") return Slots(args);
   if (command == "timescale") return Timescale(args);
   if (command == "savepoint") return Savepoint(args);

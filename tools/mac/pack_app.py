@@ -429,6 +429,13 @@ def pack(a):
     for extra in a.extra_file or []:
         shutil.copy2(extra, mac / Path(extra).name)
 
+    if a.patches:
+        step('patch packs')
+        (res / 'patches').mkdir()
+        for d in a.patches:
+            for f in sorted(Path(d).glob('*.patch.toml')):
+                shutil.copy2(f, res / 'patches' / f.name)
+
     step('vulkan runtime (loader, MoltenVK)')
     if (build / 'vulkan').is_dir():
         shutil.copytree(build / 'vulkan', rt / 'vulkan', symlinks=True)
@@ -571,6 +578,9 @@ def parse(argv):
     ap.add_argument('--data', help='data folder (game/, update/, content/)')
     ap.add_argument('--data-mode', choices=('clone', 'external'), default=None)
     ap.add_argument('--data-path', help='external mode: data folder baked into Info.plist (BO2DataPath)')
+    ap.add_argument('--patches', action='append', help='a patch pack folder (Xenia-format .patch.toml files) to ship in '
+                    'Contents/Resources/patches, listed on the Guide\'s Patches / Cheats page (repeatable; code patches in it '
+                    'work only when the build was generated with the same folder as patches_dir)')
     ap.add_argument('--toml', help='settings file placed beside the executable (default tools/mac/bo2zm.toml when present)')
     ap.add_argument('--icon', default=str(ROOT / 'docs/images/icon.png'),
                     help='a supplied PNG (wins); without one the game\'s own title picture is extracted')
