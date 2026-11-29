@@ -154,7 +154,7 @@ class LoadsGate(unittest.TestCase):
             def stop(self): pass
         G = FakeGame(); G.log = 'player in a match\n'
         a = argparse.Namespace(game='bo2', gate='loads', out=d, reps=3, until='player in a match', reload='cmd map_restart',
-                               savepoint=None, secs=0, ready_timeout=1)
+                               savepoint=None, rewind=False, save_at=None, secs=0, ready_timeout=1)
         with contextlib.redirect_stdout(io.StringIO()):
             rc = gate.g_loads(a, G)
         got = open(os.path.join(d, 'loads.txt')).read().splitlines()

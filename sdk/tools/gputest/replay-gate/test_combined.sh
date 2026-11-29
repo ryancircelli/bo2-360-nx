@@ -4,7 +4,9 @@
 set -e
 D=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d /tmp/bo2/replay-gate-selftest.XXXX 2>/dev/null || mktemp -d)
 mkdir -p "$T/build" "$T/gate/traces"
-printf '#!/bin/sh\necho stand-in >&2; exit 7\n' > "$T/build/rexgpu-replay"; chmod +x "$T/build/rexgpu-replay"
+# stand-in replay logs its --plugin; a metal360-style build ships librexgpu-xenos-metal.dylib only
+printf '#!/bin/sh\necho "$@" >> "$(dirname "$0")/args"; echo stand-in >&2; exit 7\n' > "$T/build/rexgpu-replay"; chmod +x "$T/build/rexgpu-replay"
+touch "$T/build/librexgpu-xenos-metal.dylib"
 # runq stand-in: run everything after "--"; DROP=1 runs nothing (job died before any trace)
 cat > "$T/runq" <<'R'
 #!/bin/sh
@@ -23,4 +25,5 @@ echo "$o" | grep -q 'RESULT: FAIL' || { echo "selftest FAIL: dead job must FAIL"
 # inside a runq job (RUNQ_JOB set): replays inline, never submits (DROP=1 would make a submit FAIL every trace)
 o=$(RUNQ_JOB=test DROP=1 "$D/replay-gate" check "$T/build" --only bo2-menu-2633 --run-dir "$T/r3" 2>&1 || true)
 echo "$o" | grep -q 'replaying inline' && echo "$o" | grep -q 'FAIL .*bo2-menu-2633 .*replay rc=7' || { echo "$o"; echo "selftest FAIL: inline inside a job"; exit 1; }
+grep -q -- '--plugin [^ ]*/librexgpu-xenos-metal.dylib' "$T/build/args" || { cat "$T/build/args"; echo "selftest FAIL: plugin name"; exit 1; }
 rm -rf "$T"; echo "selftest PASS"

@@ -5,7 +5,7 @@
   gate.py golden BUILD_DIR [--only A,B]        # (re)make goldens from this build
   gate.py accept RUN_DIR NAME...               # promote a run's output to golden
 
-Per trace: replay with the build's rexgpu-replay + librexgpu-metal.dylib, hash
+Per trace: replay with the build's rexgpu-replay + the build Metal plugin (librexgpu-metal or librexgpu-xenos-metal), hash
 every draw readback (XXH3 from draws.jsonl) and rebuild the final colour
 targets. Compared with the golden stored in $GATE/golden/NAME/.
 Verdicts: IDENTICAL (every draw hash equal), PASS (final images within
@@ -31,6 +31,14 @@ TIMEOUT = 1500  # bo1-menu-60 (1919 draws, per-draw readback) takes minutes unde
 PX_TOL = 3 / 255.0      # per-channel error that counts as a differing pixel
 PX_FRAC = 2e-4          # fraction of differing pixels allowed (PASS)
 MAX_ERR = 24 / 255.0    # any single pixel beyond this is a FAIL
+
+def plugin_of(b):
+    """The build's Metal plugin: rexglue builds ship librexgpu-metal.dylib, metal360 builds librexgpu-xenos-metal.dylib."""
+    for n in ("librexgpu-metal.dylib", "librexgpu-xenos-metal.dylib"):
+        if os.path.exists(os.path.join(b, n)):
+            return os.path.join(b, n)
+    return os.path.join(b, "librexgpu-metal.dylib")  # missing: the replay's own error names it
+
 
 def traces():
     """name -> (trace path, extra replay args, game dir)"""
@@ -86,7 +94,7 @@ def collect(run, names, missing_why):
 def replay(build, name, trace, extra, game, out, direct):
     b = bindir(build, game)
     shutil.rmtree(out, ignore_errors=True)
-    cmd = [os.path.join(b, "rexgpu-replay"), trace, "-o", out, "--plugin", os.path.join(b, "librexgpu-metal.dylib"),
+    cmd = [os.path.join(b, "rexgpu-replay"), trace, "-o", out, "--plugin", plugin_of(b),
            "--backend", "any", "--label", "metal", "--frames", "1"] + extra.split()
     env = dict(os.environ, REX_AUDIO_MUTE="true", SDL_HIDAPI_LIBUSB="0", SDL_JOYSTICK_HIDAPI="0")
     t = time.time()

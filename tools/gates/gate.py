@@ -7,7 +7,7 @@
   gate.py guide   GAME                                    Guide opens and closes (log + XN_SYS_UI), screenshots with overlay
   gate.py all     GAME [--route R]                        boot + guide + drive as ONE queue job (boot is judged inside the guide
                                                           launch, drive is the second launch); the same three gate.txt/gate.json
-  gate.py loads   GAME --reps N (--until LOGLINE [--reload CMD] | --savepoint NAME) [--secs 30]
+  gate.py loads   GAME --reps N --until LOGLINE (--rewind [--save-at LOGLINE] | --reload CMD | --savepoint NAME) [--secs 30]
                                                           N loads in ONE launch, one result line per load (repro hunts)
   gate.py open    GAME [--secs 90]                        `open -n` Finder-style launch of a scratch clone, fd count < 256
   gate.py set     [GAME ...]                              boot gate for bo2 nfsmw fh1 at once (3 queue slots)
@@ -615,33 +615,38 @@ def g_guide(a, G):
 
 def g_loads(a, G):
     """N loads in one launch, one line each (queue-job-combining). Load 1 is the launch itself (boot route up to --until, or
-    the --savepoint fresh load); loads 2..N are `--reload CMD` (a control command, e.g. 'cmd map_restart') waiting for the
-    --until line again, or in-memory save-point rewinds ('savepoint save' once, then 'savepoint load'). Each load then
-    plays --secs and is judged on the log checks + alive + a changing picture. A dead game FAILs the loads left."""
-    n, lines, bad = a.reps or 1, [], 0
+    the --savepoint fresh load). Loads 2..N: --rewind (in-memory save point taken when --save-at's log line appears, default
+    the moment load 1 finished; 'savepoint load' then replays from there, e.g. --save-at "Local lobby open" replays the map
+    load itself), or --reload CMD (a control command). Each load must reach --until again (rewind without --save-at: no wait),
+    then plays --secs and is judged on the log checks + alive + a changing picture. A dead game FAILs the loads left."""
+    n, bad = a.reps or 1, 0
+    rewind = bool(a.savepoint or a.rewind)
     path = os.path.join(a.out, 'loads.txt')
     def note(i, ok, facts):
         nonlocal bad
         bad += not ok
         line = f'{"PASS" if ok else "FAIL"} load {a.game} {i}/{n} {facts}'
-        lines.append(line); print(line, flush=True)
+        print(line, flush=True)
         open(path, 'a').write(line + '\n')
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
     for i in range(1, n + 1):
-        t0, mark = time.monotonic(), len(G.log_text())
+        t0, mark = time.monotonic(), (len(G.log_text()) if i > 1 else 0)
         if not G.alive():
             note(i, False, 'not run: the game died in an earlier load'); continue
+        if i == 1 and rewind and a.save_at:
+            if not G.wait_log(a.save_at, a.ready_timeout + 600):
+                note(1, False, f'never logged --save-at {a.save_at!r}'); break
+            r = G.ctl('savepoint save', 120)
+            if not r.startswith('ok'):
+                note(1, False, f'savepoint save refused: {r[:120]!r}'); break
         if i > 1:
-            r = G.ctl(a.reload if not a.savepoint else 'savepoint load', 120)
+            r = G.ctl('savepoint load' if rewind else a.reload, 120)
             if not r.startswith('ok'):
                 note(i, False, f'reload refused: {r[:120]!r}'); continue
-        if a.until and not a.savepoint:
-            reached = G.wait_log(a.until, a.ready_timeout + 600, start=mark if i > 1 else 0)
-        else:
-            reached = G.alive()
+        reached = G.wait_log(a.until, a.ready_timeout + 600, start=mark) if a.until and not (a.savepoint and i == 1) else G.alive()
         t_load = time.monotonic() - t0
-        if i == 1 and a.savepoint:
+        if i == 1 and rewind and not a.save_at:
             r = G.ctl('savepoint save', 120)
             if not r.startswith('ok'):
                 note(1, False, f'savepoint save refused: {r[:120]!r} (no rewinds possible)'); break
@@ -651,7 +656,7 @@ def g_loads(a, G):
             time.sleep(1)
         alive = G.alive()
         p2 = G.shot(f'load{i:02d}b')[0] if alive else None
-        crash = CRASH.search(G.log_text()[mark if i > 1 else 0:])
+        crash = CRASH.search(G.log_text()[mark:])
         frozen = bool(p1 and p2 and open(p1, 'rb').read() == open(p2, 'rb').read())
         ok = reached and alive and not crash and not frozen
         facts = f'reached {reached} in {t_load:.0f}s alive {alive} after {a.secs:.0f}s' + (' FROZEN' if frozen else '')
@@ -926,13 +931,15 @@ def default_out(game, gate):
 
 def inner_args(a, out):
     x = ['python3', '-I', os.path.abspath(__file__), '--inner', a.gate, a.game, '--out', '{OUT}', '--app', '{APP}']
-    for k in ('route', 'at', 'ff', 'secs', 'kinds_from', 'scene', 'savepoint', 'reps', 'until', 'reload'):
+    for k in ('route', 'at', 'ff', 'secs', 'kinds_from', 'scene', 'savepoint', 'reps', 'until', 'reload', 'save_at'):
         if getattr(a, k, None) not in (None, ''):
             x += [f'--{k.replace("_", "-")}', str(getattr(a, k))]
     for e in a.env:
         x += ['--env', e]
     if a.no_seed:
         x.append('--no-seed')
+    if getattr(a, 'rewind', False):
+        x.append('--rewind')
     return x
 
 
@@ -963,8 +970,8 @@ def queue_gate(a, gate=None, game=None):
         b.app, b.out = app, out
         return run_inner(b)
     if gate == 'loads':
-        if a.reps and a.reps > 1 and not (a.savepoint or a.reload):
-            sys.exit('gate loads: loads 2..N need --reload CMD (with --until) or --savepoint NAME')
+        if a.reps and a.reps > 1 and not (a.savepoint or a.reload or a.rewind):
+            sys.exit('gate loads: loads 2..N need --rewind [--save-at LOGLINE], --savepoint NAME or --reload CMD')
         if not (a.until or a.savepoint):
             sys.exit('gate loads: --until LOGLINE (the line that says the load finished) or --savepoint NAME')
     timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
@@ -1262,6 +1269,8 @@ def main():
     p.add_argument('--sub', help=argparse.SUPPRESS)
     p.add_argument('--reps', type=int, help='loads: number of loads in the one launch')
     p.add_argument('--until', help='loads: log text that marks a finished load (e.g. "player in a match")')
+    p.add_argument('--rewind', action='store_true', help='loads: loads 2..N rewind an in-memory save point (see --save-at)')
+    p.add_argument('--save-at', dest='save_at', help='loads --rewind: take the save when this log line appears (default: after load 1)')
     p.add_argument('--reload', help="loads: control command for loads 2..N (e.g. 'cmd map_restart')")   # all: the boot,guide,drive result dirs
     p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed bo2: deterministic bench instead of fps pairs'), p.add_argument('--no-control-cache', action='store_true')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
