@@ -1377,16 +1377,22 @@ void KernelState::CompleteOverlappedDeferredEx(
     }
   }
   X_HANDLE thread_handle = XThread::GetCurrentThreadHandle();
+  // The delay counts from the call, not from when the one dispatch thread reaches it: queued back to back,
+  // N completions used to take N x 100 ms.
+  auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(kDeferredOverlappedDelayMillis);
   auto global_lock = global_critical_region_.Acquire();
   dispatch_queue_.push_back(
-      [this, completion_callback, overlapped_ptr, thread_handle, pre_callback, post_callback]() {
+      [this, completion_callback, overlapped_ptr, thread_handle, pre_callback, post_callback, due]() {
         REXSYS_DEBUG("Deferred overlapped {:08X}: running pre_callback", overlapped_ptr);
         if (pre_callback) {
           pre_callback();
         }
         REXSYS_DEBUG("Deferred overlapped {:08X}: sleeping {}ms", overlapped_ptr,
                      kDeferredOverlappedDelayMillis);
-        rex::thread::Sleep(std::chrono::milliseconds(kDeferredOverlappedDelayMillis));
+        if (auto left = due - std::chrono::steady_clock::now(); left > std::chrono::steady_clock::duration::zero()) {
+          rex::thread::Sleep(std::chrono::duration_cast<std::chrono::milliseconds>(left) +
+                             std::chrono::milliseconds(1));
+        }
         uint32_t extended_error, length;
         REXSYS_DEBUG("Deferred overlapped {:08X}: running completion", overlapped_ptr);
         auto result = completion_callback(extended_error, length);
