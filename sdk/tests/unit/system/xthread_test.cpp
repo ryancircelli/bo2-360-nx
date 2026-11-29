@@ -25,6 +25,7 @@
 #include <rex/system/xmemory.h>
 #include <rex/system/xsemaphore.h>
 #include <rex/system/xthread.h>
+using rex::X_RESULT;
 #include <rex/thread.h>
 #include <rex/thread/fiber.h>
 
@@ -347,7 +348,7 @@ TEST_CASE("Deferred overlapped calls queued together all complete about 100 ms l
   REQUIRE(caller->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
   auto done = [&]() {
     for (auto o : overlapped) {
-      if (rex::system::XOverlappedGetResult(ks->memory()->TranslateVirtual(o)) == X_ERROR_IO_PENDING) {
+      if (rex::system::XOverlappedGetResult(ks->memory()->TranslateVirtual(o)) == uint32_t(X_ERROR_IO_PENDING)) {
         return false;
       }
     }
