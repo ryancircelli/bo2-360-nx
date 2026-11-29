@@ -17,6 +17,8 @@
 
 #include <rex/types.h>
 
+#include <rex/ppc/estimate.h>
+
 namespace rex::ppc {
 
 // frsqrte: the console estimate table, ported from rexglue-sdk 6384603 include/rex/ppc/fpu.h
@@ -29,9 +31,7 @@ inline constexpr u64 kScalarReciprocalSqrtTable[16] = {
     0x3FE2000000000000, 0x3FE1800000000000, 0x3FE1000000000000, 0x3FE0800000000000,
 };
 
-inline constexpr u64 kSign64 = 0x8000000000000000ull, kQuiet64 = 0x0008000000000000ull,
-                     kMantissa64 = 0x000FFFFFFFFFFFFFull, kInfinity64 = 0x7FF0000000000000ull,
-                     kQNaN64 = 0x7FF8000000000000ull;
+// kSign64, kQuiet64, kMantissa64, kInfinity64, kQNaN64 come from estimate.h.
 
 [[nodiscard]] inline f64 ReciprocalSqrtEstimate(f64 x) noexcept {
   const u64 a = std::bit_cast<u64>(x);
