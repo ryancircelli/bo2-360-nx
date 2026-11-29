@@ -18,6 +18,7 @@
 #include <string>
 
 #include <rex/dbg.h>
+#include <rex/kernel/xboxkrnl/guest_exception.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
@@ -132,11 +133,22 @@ void HandleCppException(ppc_ptr_t<X_EXCEPTION_RECORD> record) {
 }
 
 void RtlRaiseException_entry(ppc_ptr_t<X_EXCEPTION_RECORD> record) {
-  switch (record->code) {
-    case 0x406D1388: {
-      HandleSetThreadName(record);
+  if (record->code == 0x406D1388) {
+    HandleSetThreadName(record);
+    return;
+  }
+
+  if (guest_eh::Enabled()) {
+    auto& ctx = *rex::runtime::current_ppc_context();
+    record->exception_address = static_cast<uint32_t>(ctx.lr);
+    // Returns only for ContinueExecution; a taken exception unwinds (throws) past here.
+    if (guest_eh::Dispatch(guest_eh::KernelEnv(), ctx, record.guest_address()))
       return;
-    }
+    REXKRNL_ERROR("RtlRaiseException: no guest handler took {:08X}",
+                  static_cast<uint32_t>(record->code));
+  }
+
+  switch (record->code) {
     case 0xE06D7363: {
       HandleCppException(record);
       return;
@@ -162,11 +174,12 @@ void RtlRaiseException_entry(ppc_ptr_t<X_EXCEPTION_RECORD> record) {
 }
 
 void KeBugCheckEx_entry(u32 code, u32 param1, u32 param2, u32 param3, u32 param4) {
-  REXKRNL_DEBUG("*** STOP: 0x{:08X} (0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X})", code, param1, param2,
+  REXKRNL_ERROR("*** STOP: 0x{:08X} (0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X})", code, param1, param2,
                 param3, param4);
   fflush(stdout);
   rex::debug::Break();
-  assert_always();
+  // The codegen treats KeBugCheck(Ex) as no-return, and Break returns once its SIGTRAP handler is set.
+  REX_KERNEL_STATE()->TerminateTitle();
 }
 
 void KeBugCheck_entry(u32 code) {

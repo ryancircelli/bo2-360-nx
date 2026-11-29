@@ -83,6 +83,24 @@ target_include_directories(metal_readback_merge_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/graphics/metal/port)
 add_test(NAME metal_readback_merge_tests COMMAND metal_readback_merge_tests)
 
+# rexgpu-xenos is a shared plugin with hidden symbols, so compile the sources under test.
+add_executable(texture_util_tests graphics/texture_util_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/util.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/info.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/info_formats.cpp)
+target_link_libraries(texture_util_tests PRIVATE rexruntime xxHash::xxhash Catch2::Catch2WithMain)
+add_test(NAME texture_util_tests COMMAND texture_util_tests)
+
+# Shader parsing compiled directly: rexgpu-xenos hides its symbols.
+add_executable(shader_parse_tests graphics/shader_parse_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/translator.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/translator_disasm.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/shader.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/format/ucode.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/flags.cpp)
+target_link_libraries(shader_parse_tests PRIVATE rexruntime xxHash::xxhash renderdoc Catch2::Catch2WithMain)
+add_test(NAME shader_parse_tests COMMAND shader_parse_tests)
+
 add_executable(patch_loader_tests patch/patch_loader_test.cpp)
 target_include_directories(patch_loader_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(patch_loader_tests PRIVATE rexruntime)
@@ -119,6 +137,12 @@ target_link_libraries(fpscr_tests PRIVATE
 )
 
 add_test(NAME fpscr_tests COMMAND fpscr_tests)
+
+# Exact fres/vexptefp/vlogefp/... estimates (rexglue 95f546eb), checked against console samples.
+add_executable(estimate_tests ppc/estimate_test.cpp)
+target_include_directories(estimate_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(estimate_tests PRIVATE rex::core Catch2::Catch2WithMain)
+add_test(NAME estimate_tests COMMAND estimate_tests)
 
 add_executable(xthread_tests
     system/xthread_test.cpp
@@ -174,6 +198,14 @@ set_target_properties(keyboard_answer_tests PROPERTIES
 )
 add_test(NAME keyboard_answer_tests COMMAND keyboard_answer_tests)
 
+add_executable(guest_exception_tests kernel/guest_exception_test.cpp)
+target_link_libraries(guest_exception_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(guest_exception_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>
+)
+add_test(NAME guest_exception_tests COMMAND guest_exception_tests)
+
+
 add_executable(rsa_public_selfcheck crypto/rsa_public_test.cpp)
 target_include_directories(rsa_public_selfcheck PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME rsa_public_selfcheck COMMAND rsa_public_selfcheck)
@@ -217,3 +249,28 @@ target_link_libraries(content_manager_tests PRIVATE rexruntime Catch2::Catch2Wit
 set_target_properties(content_manager_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
 add_test(NAME content_manager_tests COMMAND content_manager_tests)
+
+add_executable(codegen_xdk_signature_tests codegen/xdk_signatures_test.cpp)
+target_include_directories(codegen_xdk_signature_tests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(codegen_xdk_signature_tests PRIVATE rexcodegen Catch2::Catch2WithMain)
+add_test(NAME codegen_xdk_signature_tests COMMAND codegen_xdk_signature_tests)
+
+add_executable(xam_content_entry_tests system/xam_content_entry_test.cpp)
+target_include_directories(xam_content_entry_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(xam_content_entry_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(xam_content_entry_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
+add_test(NAME xam_content_entry_tests COMMAND xam_content_entry_tests)
+
+add_executable(xam_notify_entry_tests system/xam_notify_entry_test.cpp)
+target_include_directories(xam_notify_entry_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(xam_notify_entry_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(xam_notify_entry_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
+add_test(NAME xam_notify_entry_tests COMMAND xam_notify_entry_tests)
+
+add_executable(instance_ports_tests system/instance_ports_test.cpp)
+target_include_directories(instance_ports_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(instance_ports_tests PRIVATE Catch2::Catch2WithMain)
+add_test(NAME instance_ports_tests COMMAND instance_ports_tests)
+
