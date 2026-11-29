@@ -321,6 +321,12 @@ bool Apply(Live& l, bool on, std::string* why) {
   }
   if (l.flag) l.flag->store(on, std::memory_order_release);
   l.on = on;
+  for (const auto& w : l.patch->writes) {  // read back, so a log shows what the game now sees
+    const uint8_t* p = s.memory->TranslateVirtual(w.address);
+    std::string now;
+    for (size_t i = 0; i < std::min<size_t>(w.bytes.size(), 8); ++i) now += fmt::format("{:02X}", p[i]);
+    REXLOG_INFO("[patches]   {:08X} {} bytes, memory now {}", w.address, w.bytes.size(), now);
+  }
   return true;
 }
 
