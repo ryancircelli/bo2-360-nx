@@ -1556,6 +1556,10 @@ class PosixConditionBase {
     state->auxiliary = CaptureRewindAuxiliary();
     state->owner = CaptureRewindOwner();
     state->waiters = waiters_;
+    // The queue's nodes live on the waiting threads' stacks, which the rewind writes back as captured, so the
+    // head and tail must go back with them or they point at nodes of waits that ended after the capture.
+    state->blocks = wait_head_;
+    state->blocks_tail = wait_tail_;
     return true;
   }
   void Rewind(const WaitHandleRewindState& state) {
@@ -1563,6 +1567,8 @@ class PosixConditionBase {
     RestoreRewindAuxiliary(state.auxiliary);
     RestoreRewindOwner(state.owner);
     waiters_ = state.waiters;
+    wait_head_ = static_cast<WaitNode*>(state.blocks);
+    wait_tail_ = static_cast<WaitNode*>(state.blocks_tail);
   }
 
  protected:
