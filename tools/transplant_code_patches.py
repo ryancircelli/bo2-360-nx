@@ -1,6 +1,6 @@
 # Copies the code-patch switches codegen emitted (patches_dir) into another generated tree of the same game, function
 # by function, so a pack's code patches can be built in without regenerating the whole tree.
-#   transplant_code_patches.py PATCHED_GENERATED_DIR TARGET_GENERATED_DIR
+#   transplant_code_patches.py PATCHED_GENERATED_DIR TARGET_GENERATED_DIR  (target: an unpatched tree; patch numbers change when the pack does)
 import re, sys, pathlib
 src, dst = map(pathlib.Path, sys.argv[1:3])
 reg_re = re.compile(r'#ifndef (REX_CODE_PATCH_\d+)\n.*?#endif\n', re.S)

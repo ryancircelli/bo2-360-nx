@@ -70,13 +70,33 @@ hash = "5699D5C3866AD7DF" # default_mp.xex, title update 18
 
 [[patch]]
     name = "High Jump"
-    desc = "Jump height 150 instead of 39 (jump_height)."
+    desc = "Jump height 100 instead of 39. The game's jump code uses a fixed 39.0, not the jump_height setting, so this is a code patch: the app must be built with this pack."
     author = "bo2-mac-port"
     is_enabled = false
 
-    [[patch.f32]]
-        address = 0x83C45B98
-        value = 150.0
+    [[patch.be32]]
+        address = 0x82687ACC # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC02BB7B8
+
+    [[patch.be32]]
+        address = 0x82687B20 # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC3EBB7B8
+
+    [[patch.be32]]
+        address = 0x82687B8C # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC00BB7B8
+
+    [[patch.be32]]
+        address = 0x82687DC0 # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC00BB7B8
+
+    [[patch.be32]]
+        address = 0x826881E4 # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC02BB7B8
+
+    [[patch.be32]]
+        address = 0x82688424 # lfs from the 39.0 constant -> the 100.0 constant at 0x8207B7B8
+        value = 0xC02AB7B8
 
 [[patch]]
     name = "Wide Field of View"
