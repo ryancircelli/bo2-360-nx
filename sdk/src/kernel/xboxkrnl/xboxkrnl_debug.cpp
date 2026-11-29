@@ -13,6 +13,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 #include <algorithm>
+#include <cstdlib>
 #include <format>
 #include <iterator>
 #include <string>
@@ -166,7 +167,10 @@ void KeBugCheckEx_entry(u32 code, u32 param1, u32 param2, u32 param3, u32 param4
                 param3, param4);
   fflush(stdout);
   rex::debug::Break();
-  assert_always();
+  // Never returns: codegen treats KeBugCheck(Ex) as a function end, so returning would run into the
+  // next function. End the title the way HalReturnToFirmware does (this guest thread included).
+  REX_KERNEL_STATE()->TerminateTitle();
+  std::abort();  // only reached off a guest thread
 }
 
 void KeBugCheck_entry(u32 code) {
