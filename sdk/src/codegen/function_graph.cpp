@@ -656,7 +656,8 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
       lastWord != 0x7FE00008u /* trap */) {
     const FunctionNode* next = ctx.graph.getFunction(lastEnd);
     // A function that ends in a call ends there unless the scanner recorded the fall-through (7cde78cd).
-    const bool endsInCall = lastId == PPC_INST_BL && !fallThroughs().contains(lastEnd);
+    const bool isCall = lastId == PPC_INST_BL || lastId == PPC_INST_BCTRL || lastId == PPC_INST_BLRL;
+    const bool endsInCall = isCall && !fallThroughs().contains(lastEnd);
     if (next && next != this && next->authority() != FunctionAuthority::IMPORT && !endsInCall) {
       const std::string nextName =
           next->name().empty() ? fmt::format("sub_{:08X}", lastEnd) : next->name();
@@ -667,7 +668,7 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
                                 localVariables, csrState, nullptr};
       builderCtx.emit_call_sharing_registers(fmt::format("{}(ctx, base);", nextName), false, "\t");
       emit_println(body, "\treturn;");
-    } else if (lastId != PPC_INST_BL) {
+    } else if (!isCall) {
       REXCODEGEN_WARN("0x{:08X} runs off its end into 0x{:08X}, which is not a function", base(),
                       lastEnd);
     }
