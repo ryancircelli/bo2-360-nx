@@ -12,6 +12,7 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <mutex>
 #include <rex/thread_spin.h>
 #include <algorithm>
 #include <array>
@@ -229,6 +230,9 @@ u32 NtSuspendThread_entry(u32 handle, mapped_u32 suspend_count_ptr) {
     }
 
     REXKRNL_TRACE("[NtSuspendThread] handle={:08X} thread={}", uint32_t(handle), thread->name());
+    // One line per run: since 04c2c252 a suspend really parks the thread on Mac, so gates look for this.
+    static std::once_flag logged;
+    std::call_once(logged, [&] { REXKRNL_INFO("[suspend] first NtSuspendThread: thread={}", thread->name()); });
     result = thread->Suspend(&suspend_count);
   } else {
     REXKRNL_WARN("[NtSuspendThread] handle={:08X} NOT FOUND", uint32_t(handle));
@@ -1451,6 +1455,8 @@ u32 KeSuspendThread_entry(mapped_void kthread_ptr) {
   if (thread) {
     old_suspend_count = thread->suspend_count();
     uint32_t discarded = 0;
+    static std::once_flag logged;
+    std::call_once(logged, [&] { REXKRNL_INFO("[suspend] first KeSuspendThread: thread={}", thread->name()); });
     thread->Suspend(&discarded);
   }
 
