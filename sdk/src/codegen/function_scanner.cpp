@@ -1299,6 +1299,8 @@ BoundsInfo scanForBounds(DecodedBinary& decoded, uint32_t bctrAddr, const CodeRe
   // shortcut: a write to the compared register between the mr and the compare is not
   // checked; compiler-emitted switch preambles do not do that.
   uint32_t otherBound[32] = {};
+  int32_t slot = -1;       // stack slot (offset from r1) the index was reloaded from
+  uint32_t slotBound = 0;  // bound compared on the register before that reload
 
   uint32_t scanAddr = bctrAddr;
   for (int i = 0; i < backwardScanLimit && scanAddr >= scanLowerBound + 4; i++) {
@@ -1318,6 +1320,49 @@ BoundsInfo scanForBounds(DecodedBinary& decoded, uint32_t bctrAddr, const CodeRe
         insn->D.RA != expectedReg && insn->D.RA < 32 && !otherBound[insn->D.RA]) {
       otherBound[insn->D.RA] = static_cast<uint32_t>(insn->D.d) + 1;
     }
+
+    // Unoptimised code keeps the index in a stack slot and reloads it between the compare and
+    // the table load: lwz r11,104(r1) / cmplwi r11,13 / bgt / lwz r11,104(r1) (Gears 0x82698568).
+    // The reload is the same value when the compared register came from (or went to) that slot.
+    // shortcut: a store to the slot through a register other than r1 is not seen; compiler
+    // spill slots are only addressed through r1.
+    if (insn->opcode == Opcode::lwz && insn->D.RT == expectedReg && insn->D.RA == 1) {
+      if (slotBound && static_cast<int32_t>(insn->D.d) == slot) {
+        result.maxEntries = slotBound;
+        result.indexReg = expectedReg;
+        result.found = true;
+        REXCODEGEN_TRACE("scanForBounds: bound {} via stack slot {}(r1)", slotBound, slot);
+        return result;
+      }
+      if (slot < 0 && !slotBound) {
+        slot = static_cast<int32_t>(insn->D.d);
+        continue;
+      }
+      break;
+    }
+    if (slot >= 0 && (insn->opcode == Opcode::stw || insn->opcode == Opcode::stwu) &&
+        insn->D.RA == 1 && static_cast<int32_t>(insn->D.d) == slot) {
+      if (slotBound && insn->D.RT == expectedReg) {
+        result.maxEntries = slotBound;
+        result.indexReg = expectedReg;
+        result.found = true;
+        REXCODEGEN_TRACE("scanForBounds: bound {} via stack slot {}(r1)", slotBound, slot);
+        return result;
+      }
+      break;
+    }
+    if (slot >= 0 && (insn->opcode == Opcode::cmpli || insn->opcode == Opcode::cmpi) &&
+        insn->D.RA == expectedReg) {
+      if (slotBound)
+        break;
+      slotBound = static_cast<uint32_t>(insn->D.d) + 1;
+      continue;
+    }
+    // Past the reload only the slot ties a compare to the index: a copy or mask into the
+    // register before it is a different value.
+    if (slot >= 0 && ((insn->opcode == Opcode::mr && insn->X.RA == expectedReg) ||
+                      (insn->opcode == Opcode::rlwinm && insn->M.RA == expectedReg)))
+      break;
 
     // mr expectedReg, rS: the index is a copy of rS from here on
     if (insn->opcode == Opcode::mr && insn->X.RA == expectedReg) {

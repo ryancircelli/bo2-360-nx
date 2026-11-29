@@ -87,3 +87,43 @@ TEST_CASE("Jump table bound found when the index is copied after the compare",
   const std::vector<uint32_t> want{kBase + 0x30, kBase + 0x38, kBase + 0x40};
   CHECK(Targets(false) == want);
 }
+
+namespace {
+
+// Unoptimised switch that reloads the index from its stack slot after the compare
+// (Gears of War 0x82698568 shape): lwz r11,104(r1) / cmplwi cr6,r11,2 / bgt / lwz r11,104(r1).
+std::vector<uint32_t> SlotTargets(uint32_t firstLoad) {
+  std::vector<uint8_t> d;
+  for (uint32_t w : {firstLoad,    // +0x00 lwz r11,SLOT(r1)
+                     0x2B0B0002u,  // +0x04 cmplwi cr6,r11,2
+                     0x4199003Cu,  // +0x08 bgt cr6,+0x44
+                     0x81610068u,  // +0x0C lwz r11,104(r1)
+                     0x3D808200u,  // +0x10 lis r12,0x8200
+                     0x398C004Cu,  // +0x14 addi r12,r12,0x4C   table
+                     0x7C0C58AEu,  // +0x18 lbzx r0,r12,r11
+                     0x5400103Au,  // +0x1C rlwinm r0,r0,2,0,29
+                     0x3D808200u,  // +0x20 lis r12,0x8200
+                     0x398C0034u,  // +0x24 addi r12,r12,0x34   base
+                     0x7D8C0214u, 0x7D8903A6u, 0x4E800420u,  // add, mtctr, bctr (+0x30)
+                     0x38600001u, 0x4E800020u, 0x38600002u, 0x4E800020u, 0x38600003u, 0x4E800020u,
+                     0x00020406u, 0x01030500u})  // +0x4C table: 0,2,4 then past the bound
+    AppendWord(d, w);
+  TestModule module;
+  module.Load(kBase, d.data(), d.size());
+  BinaryView binary = BinaryView::fromModule(module);
+  DecodedBinary decoded(binary);
+  decoded.decode();
+  CodeRegion region{kBase, kBase + static_cast<uint32_t>(d.size())};
+  auto jt = detectJumpTable(decoded, kBase + 0x30, region, kBase, kBase + 0x4C);
+  REQUIRE(jt.has_value());
+  return jt->targets;
+}
+
+}  // namespace
+
+TEST_CASE("Jump table bound found when the index is reloaded from its stack slot",
+          "[codegen][jumptable]") {
+  const std::vector<uint32_t> want{kBase + 0x34, kBase + 0x3C, kBase + 0x44};
+  CHECK(SlotTargets(0x81610068) == want);  // lwz r11,104(r1): same slot
+  CHECK(SlotTargets(0x8161006C).size() > 3);  // lwz r11,108(r1): another value, no bound
+}
