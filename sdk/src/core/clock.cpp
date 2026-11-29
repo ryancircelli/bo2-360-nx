@@ -324,6 +324,8 @@ void Clock::RestoreGuestClock(uint64_t guest_tick_count, uint64_t system_time_ba
       new GuestClockAnchor{Clock::QueryHostTickCount(), guest_tick_count, anchor.numerator, anchor.denominator},
       std::memory_order_release);
   guest_system_time_base_ = system_time_base;
+  // Frame lock reads guest time from frame_lock_base_, not the anchor: move it too, or a load would send guest time back.
+  if (frame_locked()) RewindFrameLock(guest_tick_count);
 }
 
 uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {
