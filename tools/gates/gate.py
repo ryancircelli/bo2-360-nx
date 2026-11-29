@@ -850,6 +850,9 @@ def g_bench(a, G):
     for d in (os.path.join(a.out, 'run'), a.out):   # runq reads OUT/game.log
         open(os.path.join(d, 'game.log'), 'w').write('\n'.join(lines) + '\n')
     n = sum('[bench] json' in l for l in lines)
+    if a.savepoint and not alive and '[bench] window start' not in text:   # died in the load (Forza SIGBUS now and then): one more launch
+        out_line('FAIL', 'bench', a.game, f'game died before the bench window (exit {G.exit_code()})', a.out, a.out)
+        return 3
     return out_line('PASS' if done and n else 'FAIL', 'bench', a.game, f'rounds {n} done {done} alive-at-end {alive}', a.out, a.out)
 
 
@@ -1403,7 +1406,7 @@ def main():
     if inner:
         b = argparse.Namespace(**vars(a))
         rc = run_inner(a)
-        if rc == 3:   # bench: a save-point load that froze (Forza, now and then) gets one more launch
+        if rc == 3:   # bench: a save-point load that froze or crashed (Forza, now and then) gets one more launch
             print('gate: frozen load, launching once more', flush=True)
             rc = run_inner(b)
         return rc
