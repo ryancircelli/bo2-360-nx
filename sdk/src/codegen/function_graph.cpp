@@ -27,6 +27,7 @@
 #include <rex/logging.h>
 #include <rex/memory/utils.h>
 
+#include "codegen_flags.h"
 #include "codegen_logging.h"
 
 #include <dis-asm.h>
@@ -527,6 +528,20 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
   uint32_t lastEnd = 0, lastWord = 0;
   int lastId = -1;
 
+  // The 360 shows one thread's stores to other cores in program order; arm64 does not. Games
+  // publish with plain stores next to an lwsync (lwsync; data; flag  or  data; flag; lwsync), so
+  // within one straight-line block that holds a barrier, keep those shared stores in order.
+  constexpr std::string_view kStoreOrderFence = "\tstd::atomic_thread_fence(std::memory_order_release);\n";
+  const bool storeOrderFences = REXCVAR_GET(store_order_fences);
+  bool afterSync = false;            // a barrier earlier in this block
+  size_t storesAfterSync = 0;        // shared stores since that barrier
+  size_t lastStoreAt = std::string::npos;  // body offset of the last shared store before any barrier
+  auto resetStoreOrder = [&] {
+    afterSync = false;
+    storesAfterSync = 0;
+    lastStoreAt = std::string::npos;
+  };
+
   for (const auto& block : blocks()) {
     auto blockBase = block.base;
     auto blockEnd = block.end();
@@ -537,11 +552,13 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
       continue;
     }
 
+    resetStoreOrder();
     while (blockBase < blockEnd) {
       // Only emit each label once
       if (labels.find(blockBase) != labels.end() && emittedLabels.insert(blockBase).second) {
         emit_println(body, "loc_{:X}:", blockBase);
         csrState = CSRState::Unknown;
+        resetStoreOrder();
       }
 
       // Look up switch table for this address
@@ -674,6 +691,27 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
                   std::string_view::npos ||
               added.find("memset(") != std::string_view::npos) {
             *ctx.referenceBlocked = true;
+          }
+        }
+
+        if (storeOrderFences) {
+          const std::string_view mnemonic = insn.opcode->name;
+          const std::string_view added(body.data() + bodyBefore, body.size() - bodyBefore);
+          if (id == PPC_INST_LWSYNC || id == PPC_INST_SYNC || id == PPC_INST_EIEIO) {
+            if (!afterSync && lastStoreAt != std::string::npos)
+              body.insert(lastStoreAt, kStoreOrderFence);
+            afterSync = true;
+            storesAfterSync = 0;
+            lastStoreAt = std::string::npos;
+          } else if (mnemonic.starts_with("st") && !mnemonic.starts_with("stwcx") &&
+                     !mnemonic.starts_with("stdcx") &&
+                     added.find("REX_STACK_STORE") == std::string_view::npos) {
+            if (afterSync && storesAfterSync++ > 0)
+              body.insert(bodyBefore, kStoreOrderFence);
+            else if (!afterSync)
+              lastStoreAt = bodyBefore;
+          } else if (mnemonic.starts_with("b") || mnemonic == "sc" || mnemonic == "rfi") {
+            resetStoreOrder();  // a branch, call or return ends the straight line
           }
         }
 

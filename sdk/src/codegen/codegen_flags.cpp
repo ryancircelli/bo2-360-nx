@@ -28,6 +28,12 @@ REXCVAR_DEFINE_UINT32(progress_log_frequency, 100, "Codegen",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly)
     .range(1, 100000);
 
+REXCVAR_DEFINE_BOOL(store_order_fences, true, "Codegen",
+                    "Keep the Xbox 360's store order around barriers: in a block with lwsync/sync/eieio, "
+                    "a release fence before every shared store after the first one following the "
+                    "barrier, and before the last shared store ahead of it")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 //=============================================================================
 // Codegen/Analysis
 //=============================================================================
