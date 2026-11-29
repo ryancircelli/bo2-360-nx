@@ -94,3 +94,39 @@ class GameTable(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AllGate(unittest.TestCase):
+    """`all` (queue-job-combining): two launches in one job, three result files; a dying drive keeps boot + guide."""
+    def run_all(self, drive_dies):
+        import argparse, contextlib, io, tempfile
+        d = tempfile.mkdtemp()
+        dirs = [os.path.join(d, g) for g in gate.ALL_GATES]
+        seen = []
+        def fake_inner(b):
+            seen.append((b.gate, b.out, b.route, getattr(b, 'boot_first', None) and b.boot_first.gate))
+            if b.gate == 'guide':
+                gate.out_line('PASS', 'boot', b.game, 'x', b.boot_first.out, b.boot_first.out)
+            if b.gate == 'drive' and drive_dies:
+                raise SystemExit('game died')
+            return gate.out_line('PASS', b.gate, b.game, 'x', b.out, b.out)
+        a = argparse.Namespace(game='bo2', gate='all', route='town4', at=5, env=[], sub=','.join(dirs))
+        old, gate.run_inner = gate.run_inner, fake_inner
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gate.all_inner(a)
+        finally:
+            gate.run_inner = old
+        lines = {g: open(os.path.join(p, 'gate.txt')).read().split()[0] for g, p in zip(gate.ALL_GATES, dirs)}
+        return rc, seen, lines
+
+    def test_two_launches_three_results(self):
+        rc, seen, lines = self.run_all(False)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(s[0], s[2], s[3]) for s in seen], [('guide', None, 'boot'), ('drive', 'town4', None)])
+        self.assertEqual(lines, dict(boot='PASS', guide='PASS', drive='PASS'))
+
+    def test_dead_drive_keeps_boot_and_guide(self):
+        rc, _, lines = self.run_all(True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(lines, dict(boot='PASS', guide='PASS', drive='FAIL'))

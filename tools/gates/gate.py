@@ -5,6 +5,8 @@
   gate.py shot    GAME [--route R] [--at S] [--ff 2]      boots through a route (fast-forwarded) to a scene, screenshots it
   gate.py drive   GAME [--route R]                        full scripted route, alive to its end, no crash, new log kinds
   gate.py guide   GAME                                    Guide opens and closes (log + XN_SYS_UI), screenshots with overlay
+  gate.py all     GAME [--route R]                        boot + guide + drive as ONE queue job (boot is judged inside the guide
+                                                          launch, drive is the second launch); the same three gate.txt/gate.json
   gate.py open    GAME [--secs 90]                        `open -n` Finder-style launch of a scratch clone, fd count < 256
   gate.py set     [GAME ...]                              boot gate for bo2 nfsmw fh1 at once (3 queue slots)
   gate.py speed   GAME --a APP --b APP [--pairs 3]        A/B speed pair(s) through runq perf class + abverdict
@@ -392,7 +394,8 @@ def baseline_diff(game_obj, baseline, out):
 
 
 # ----------------------------------------------------------------------------------------------- inner gates (run inside a runq job)
-def g_boot(a, G):
+def g_boot(a, G, stop=True):
+    """stop=False: the boot phase of `all` - judge, then leave the game running for the guide that follows."""
     secs = a.secs
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
@@ -405,7 +408,9 @@ def g_boot(a, G):
     png, st = G.shot('boot') if alive else (None, None)
     text = G.log_text()
     crash = CRASH.search(text)
-    G.stop()
+    if stop:
+        G.stop()
+    os.makedirs(a.out, exist_ok=True)
     new = baseline_diff(G, a.kinds_from, a.out)
     ok = alive and not crash and (frames is None or frames > 0) and (st is None or st[0] > 3 or st[1] > 3)
     facts = f'ready {t_ready:.0f}s alive {secs}s frames {frames} image {"mean %.0f sd %.0f" % st if st else "none"}'
@@ -413,7 +418,7 @@ def g_boot(a, G):
         facts += f' LOG {log_hit(crash)}'
     if new:
         facts += f' new-kinds {len(new)}'
-    return out_line('PASS' if ok else 'FAIL', 'boot', a.game, facts, a.out, a.out)
+    return out_line('PASS' if ok else 'FAIL', 'boot', a.game, facts, G.out, a.out)
 
 
 def g_shot(a, G):
@@ -579,6 +584,8 @@ def g_savefile(a, G):
 
 
 def g_guide(a, G):
+    if getattr(a, 'boot_first', None):   # `all`: the boot gate is judged in this launch's first seconds (before the Guide press)
+        g_boot(a.boot_first, G, stop=False)
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
     G.shot('before', screen=True)
@@ -780,6 +787,62 @@ def run_inner(a):
         if bad is not None:
             return bad
     return INNER[a.gate](a, G)
+
+
+ALL_GATES = ('boot', 'guide', 'drive')
+
+
+def all_inner(a):
+    """`all` inside its runq job: launch 1 = boot then guide, launch 2 = drive. Each writes its own gate.txt/gate.json
+    (the dirs the separate gates would use), so a drive that dies leaves the boot and guide results standing."""
+    import copy
+    dirs = dict(zip(ALL_GATES, a.sub.split(',')))
+    def phase(gate, **kw):
+        b = copy.copy(a); b.gate, b.out = gate, dirs[gate]
+        b.env = list(a.env)
+        for k, v in kw.items():
+            setattr(b, k, v)
+        return b
+    rc = 0
+    for b in (phase('guide', route=None, boot_first=phase('boot')), phase('drive', at=None)):
+        try:
+            rc |= run_inner(b)
+        except (Exception, SystemExit) as e:   # noqa: BLE001 - one launch failing must not take the next one down
+            rc |= out_line('FAIL', b.gate, a.game, f'gate error {e!r}', b.out, b.out)
+        if b.gate == 'guide' and not os.path.exists(os.path.join(dirs['boot'], 'gate.txt')):
+            rc |= out_line('FAIL', 'boot', a.game, 'the boot+guide launch ended before the boot check', dirs['boot'], dirs['boot'])
+    return rc
+
+
+def g_all(a):
+    """Outer `all`: one queue job, then print the three result lines (missing ones FAIL with the job's exit)."""
+    app = a.app or installed_app(a.game)
+    if a.savepoint:
+        sys.exit('gate all: no --savepoint (guide boots normally); run boot/drive --savepoint separately')
+    if not a.window and not has_headless(app):
+        return out_line('FAIL', 'all', a.game, f'{app} has no off-screen mode (no headless_active marker)', None)
+    dirs = [os.path.join(a.out, g) for g in ALL_GATES] if a.out else [default_out(a.game, g) for g in ALL_GATES]
+    for d in dirs:
+        os.makedirs(d, exist_ok=True)
+    b = argparse.Namespace(**vars(a)); b.app = app
+    if a.now:
+        b.sub = ','.join(dirs)
+        return all_inner(b)
+    route = resolve_route(a.game, a.route) if (a.route or GAMES[a.game]['drive']) else None
+    drive_t = int(a.ready_timeout + route_len(route) + 120) if route and _condition.load(route) else 1500
+    job = os.path.join(a.out, 'job') if a.out else default_out(a.game, 'all')
+    args = ['--'] + inner_args(b, '{OUT}') + ['--sub', ','.join(dirs)]
+    r = runq_submit(args, f'gate-{a.game}-all', app, job, a.klass, 600 + drive_t)
+    rc = 0
+    for g, d in zip(ALL_GATES, dirs):
+        txt = os.path.join(d, 'gate.txt')
+        if os.path.exists(txt):
+            line = open(txt).read().strip()
+            print(line)
+            rc |= 0 if line.startswith('PASS') else 1
+        else:
+            rc |= out_line('FAIL', g, a.game, f'job produced no result (runq exit {r.returncode}): {(r.stdout + r.stderr)[-200:].strip()}', d, d)
+    return rc
 
 
 # ----------------------------------------------------------------------------------------------- outer: queue the inner as a runq job
@@ -1122,7 +1185,7 @@ def game_word(game):
 # ----------------------------------------------------------------------------------------------- cli
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
+    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
     p.add_argument('game', nargs='*')
     p.add_argument('--app', help='app to test (default: the installed one); for install: the NEW app')
     p.add_argument('--out')
@@ -1140,6 +1203,7 @@ def main():
     p.add_argument('--window', action='store_true', help='allow an app without off-screen mode (a real window; the screen guard may kill it)')
     p.add_argument('--now', action='store_true', help='run inline instead of through runq (debugging only)')
     p.add_argument('--inner', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--sub', help=argparse.SUPPRESS)   # all: the boot,guide,drive result dirs
     p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed bo2: deterministic bench instead of fps pairs'), p.add_argument('--no-control-cache', action='store_true')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
     p.add_argument('--allow-loss', action='append', default=[], dest='allow_loss', help='install: loss ids (from the diff) that are intended, comma-separated or repeated'), p.add_argument('--dest'), p.add_argument('--restore-dir', dest='restore_dir'), p.add_argument('--dry-run', action='store_true')
@@ -1168,6 +1232,8 @@ def main():
         return g_install(a)
     if a.gate == 'save' and not a.scene:
         sys.exit('gate: save needs --scene NAME')
+    if a.gate == 'all':
+        return all_inner(a) if inner else g_all(a)
     if inner:
         return run_inner(a)
     return queue_gate(a)
