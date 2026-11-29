@@ -853,6 +853,8 @@ def queue_gate(a, gate=None, game=None):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
             timeout = int(a.ready_timeout + route_len(route) + 120)
+        elif route:   # a pad route longer than the default (a 30-min drive) must not hit the runq timeout
+            timeout = max(timeout, int(a.ready_timeout + route_len(route) + 120))
             if gate == 'savefile':
                 timeout += int(a.ready_timeout + 420)
     args = ['--'] + inner_args(b, out)
