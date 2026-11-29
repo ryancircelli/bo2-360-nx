@@ -6,6 +6,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
+#include <rex/system/game_patches.h>
 #include <rex/system/patch.h>
 #include <rex/system/savepoint.h>
 #include <rex/system/bench.h>
@@ -45,6 +46,7 @@ void NotifySwap(uint32_t width, uint32_t height) {
   if (rex::patch::CommitPendingPatch()) {
     REXSYS_INFO("[patch-reload] version {} ok", rex::patch::CommittedPatchVersion());
   }
+  rex::patches::HoldEnabled();
   rex::system::NoteSavepointSwap();
   {
     static thread_local PPCContext probe_ctx{};
