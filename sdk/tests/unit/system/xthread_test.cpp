@@ -330,6 +330,7 @@ TEST_CASE("Deferred overlapped calls queued together all complete about 100 ms l
   auto* ks = runtime.kernel_state();
 
   constexpr int kCalls = 5;  // one after another these took 5 x 100 ms
+  ks->StartDispatchThread();  // tool mode loads no executable, which is what starts it
   uint32_t overlapped[kCalls];
   for (auto& o : overlapped) {
     o = ks->memory()->SystemHeapAlloc(sizeof(rex::system::XAM_OVERLAPPED));

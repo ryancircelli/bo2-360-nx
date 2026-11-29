@@ -704,50 +704,7 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
     rex::string::copy_truncating(variable_ptr, executable_module_->path(), kExLoadedImageNameSize);
   }
 
-  // Spin up deferred dispatch worker.
-  // TODO(benvanik): move someplace more appropriate (out of ctor, but around
-  // here).
-  if (!dispatch_thread_running_) {
-    dispatch_thread_running_ = true;
-    dispatch_thread_ = object_ref<XHostThread>(new XHostThread(this, 128 * 1024, 0, [this]() {
-      auto global_lock = global_critical_region_.AcquireDeferred();
-      while (dispatch_thread_running_) {
-        global_lock.lock();
-        // Condition variables wake spuriously; popping an empty queue is a double free.
-        while (dispatch_thread_running_ && dispatch_queue_.empty()) {
-          dispatch_cond_.wait(global_lock);
-        }
-        if (!dispatch_thread_running_) {
-          global_lock.unlock();
-          break;
-        }
-        auto fn = std::move(dispatch_queue_.front());
-        dispatch_queue_.pop_front();
-        REXSYS_NOISY_DEBUG("Dispatch thread processing queued item ({} remaining)",
-                           dispatch_queue_.size());
-        global_lock.unlock();
-
-        // Throws out of fn leave the originating overlapped uncompleted and
-        // the waiting guest thread stuck; fail visibly rather than swallow.
-        try {
-          fn();
-        } catch (const std::exception& e) {
-          REX_FATAL("Dispatch thread: deferred completion threw '{}'", e.what());
-        } catch (...) {
-          REX_FATAL("Dispatch thread: deferred completion threw non-std exception");
-        }
-        REXSYS_NOISY_DEBUG("Dispatch thread completed item");
-      }
-      return 0;
-    }));
-    dispatch_thread_->set_name("Kernel Dispatch");
-    X_STATUS create_status = dispatch_thread_->Create();
-    if (XFAILED(create_status)) {
-      dispatch_thread_running_ = false;
-      dispatch_thread_.reset();
-      REX_FATAL("Failed to create kernel dispatch thread (status {:#x})", create_status);
-    }
-  }
+  StartDispatchThread();
 
   LoadAchievementsData();
 }
@@ -1321,6 +1278,53 @@ void KernelState::CompleteOverlappedImmediateEx(uint32_t overlapped_ptr, X_RESUL
                                                 uint32_t extended_error, uint32_t length) {
   CompleteOverlappedEx(overlapped_ptr, result, extended_error, length,
                        XThread::GetCurrentThreadHandle());
+}
+
+void KernelState::StartDispatchThread() {
+  // Spin up deferred dispatch worker.
+  // TODO(benvanik): move someplace more appropriate (out of ctor, but around
+  // here).
+  if (!dispatch_thread_running_) {
+    dispatch_thread_running_ = true;
+    dispatch_thread_ = object_ref<XHostThread>(new XHostThread(this, 128 * 1024, 0, [this]() {
+      auto global_lock = global_critical_region_.AcquireDeferred();
+      while (dispatch_thread_running_) {
+        global_lock.lock();
+        // Condition variables wake spuriously; popping an empty queue is a double free.
+        while (dispatch_thread_running_ && dispatch_queue_.empty()) {
+          dispatch_cond_.wait(global_lock);
+        }
+        if (!dispatch_thread_running_) {
+          global_lock.unlock();
+          break;
+        }
+        auto fn = std::move(dispatch_queue_.front());
+        dispatch_queue_.pop_front();
+        REXSYS_NOISY_DEBUG("Dispatch thread processing queued item ({} remaining)",
+                           dispatch_queue_.size());
+        global_lock.unlock();
+
+        // Throws out of fn leave the originating overlapped uncompleted and
+        // the waiting guest thread stuck; fail visibly rather than swallow.
+        try {
+          fn();
+        } catch (const std::exception& e) {
+          REX_FATAL("Dispatch thread: deferred completion threw '{}'", e.what());
+        } catch (...) {
+          REX_FATAL("Dispatch thread: deferred completion threw non-std exception");
+        }
+        REXSYS_NOISY_DEBUG("Dispatch thread completed item");
+      }
+      return 0;
+    }));
+    dispatch_thread_->set_name("Kernel Dispatch");
+    X_STATUS create_status = dispatch_thread_->Create();
+    if (XFAILED(create_status)) {
+      dispatch_thread_running_ = false;
+      dispatch_thread_.reset();
+      REX_FATAL("Failed to create kernel dispatch thread (status {:#x})", create_status);
+    }
+  }
 }
 
 void KernelState::CompleteOverlappedDeferred(std::function<void()> completion_callback,

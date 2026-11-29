@@ -259,6 +259,8 @@ class KernelState {
   object_ref<XThread> PrepareModuleLaunch(object_ref<UserModule> module);
   object_ref<UserModule> GetExecutableModule();
   void SetExecutableModule(object_ref<UserModule> module);
+  // Starts the thread that runs deferred overlapped completions (SetExecutableModule does; tests call it).
+  void StartDispatchThread();
   object_ref<UserModule> LoadUserModule(const std::string_view name, bool call_entry = true);
   void UnloadUserModule(const object_ref<UserModule>& module, bool call_entry = true);
 
