@@ -21,6 +21,7 @@
 #include <rex/logging.h>
 
 #include "codegen_logging.h"
+#include "xdk_signatures.h"
 #include <rex/memory/utils.h>
 #include <rex/system/export_resolver.h>
 #include <rex/types.h>
@@ -510,9 +511,13 @@ VoidResult registerEntryPoints(CodegenContext& ctx) {
         unresolvedCount++;
       }
 
-      // Upstream e9c1a0f6 export list, keyed by library and ordinal.
-      if (((lib_name == "xboxkrnl" || lib_name == "xboxkrnl.exe" || lib_name == "xboxkrnl.xex") && ordinal == 0x19) ||
-          ((lib_name == "xam" || lib_name == "xam.xex") && (ordinal == 0x1A4 || ordinal == 0x1A5)))
+      // Upstream e9c1a0f6 export list, keyed by library and ordinal: ExTerminateThread (0x19),
+      // HalReturnToFirmware (0x28), KeBugCheck (0x52), KeBugCheckEx (0x53), XamLoaderLaunchTitle
+      // (0x1A4), XamLoaderLaunchTitleEx (0x1A5), XamLoaderTerminateTitle (0x1A9).
+      if (((lib_name == "xboxkrnl" || lib_name == "xboxkrnl.exe" || lib_name == "xboxkrnl.xex") &&
+           (ordinal == 0x19 || ordinal == 0x28 || ordinal == 0x52 || ordinal == 0x53)) ||
+          ((lib_name == "xam" || lib_name == "xam.xex") &&
+           (ordinal == 0x1A4 || ordinal == 0x1A5 || ordinal == 0x1A9)))
         graph.declareNoReturn(sym.address);
       auto* node = graph.addImportFunction(sym.address, resolvedName, importThunkSize(binary, sym.address));
       if (node && node->canDiscover()) {
@@ -529,6 +534,14 @@ VoidResult registerEntryPoints(CodegenContext& ctx) {
         importCount, resolvedCount, unresolvedCount, variableCount);
   }
 
+  // setjmp/longjmp by signature, unless the game config names them.
+  if (config.setJmpAddress == 0 && config.longJmpAddress == 0) {
+    if (const auto jmp = FindXdkSetjmp(binary)) {
+      REXCODEGEN_INFO("[xdk] setjmp recognised at 0x{:08X}, longjmp at 0x{:08X}", jmp->first, jmp->second);
+      config.setJmpAddress = jmp->first;
+      config.longJmpAddress = jmp->second;
+    }
+  }
   if (config.longJmpAddress != 0)
     graph.declareNoReturn(config.longJmpAddress);
 
