@@ -144,7 +144,7 @@ struct clock_time_conversion<::rex::chrono::WinSystemClock, ::rex::chrono::XSyst
     auto delta = (t - x_now);
     if (!REXCVAR_GET(clock_no_scaling)) {
       delta =
-          std::chrono::floor<WClock_::duration>(delta * rex::chrono::Clock::guest_time_scalar());
+          std::chrono::floor<WClock_::duration>(delta / rex::chrono::Clock::guest_time_scalar());
     }
     return w_now + delta;
   }
@@ -167,7 +167,7 @@ struct clock_time_conversion<::rex::chrono::XSystemClock, ::rex::chrono::WinSyst
     rex::chrono::hundrednanoseconds delta = (t - w_now);
     if (!REXCVAR_GET(clock_no_scaling)) {
       delta =
-          std::chrono::floor<WClock_::duration>(delta / rex::chrono::Clock::guest_time_scalar());
+          std::chrono::floor<WClock_::duration>(delta * rex::chrono::Clock::guest_time_scalar());
     }
     return x_now + delta;
   }
