@@ -5,6 +5,7 @@ add_executable(codegen_branch_tests
     codegen/jump_table_bounds_test.cpp
     codegen/stack_access_test.cpp
     codegen/function_boundary_test.cpp
+    codegen/store_order_test.cpp
 )
 
 target_include_directories(codegen_branch_tests PRIVATE
@@ -18,6 +19,17 @@ target_link_libraries(codegen_branch_tests PRIVATE
 )
 
 add_test(NAME codegen_branch_tests COMMAND codegen_branch_tests)
+
+# Host litmus for the store-order fence (threads, about 6 s): no generated code needed.
+add_executable(store_order_litmus_tests
+    codegen/store_order_litmus_test.cpp
+)
+find_package(Threads REQUIRED)
+target_link_libraries(store_order_litmus_tests PRIVATE
+    Catch2::Catch2WithMain
+    Threads::Threads
+)
+add_test(NAME store_order_litmus_tests COMMAND store_order_litmus_tests)
 
 add_executable(codegen_vector_tests
     codegen/vector_test.cpp
