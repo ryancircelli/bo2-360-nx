@@ -46,8 +46,9 @@ def play_state(game, words, log):
         map_hud = any(re.search(r'AIRHAV',w['text'],re.I) and w['x'] < .2 and w['y'] > .6 for w in words)
         distance_hud = any(re.fullmatch(r'DISTANCE',w['text'],re.I) and w['x'] < .2 and w['y'] < .2 for w in words)
         return unit or (map_hud and distance_hud)
-    if game == 'ac1':
-        return bool(re.search(r'first person|vision|high profile|synchroni[sz]|interact|camera|tackle|gentle push|blend|sprint|jump|grab and throw|throw|walk|push|\brun\b', text, re.I))
+    # hints come and go (pictures with none in between lost the state after every camera turn), so the campaign log stands in
+    if game == 'ac1' and re.search(r'first person|vision|high profile|synchroni[sz]|interact|camera|tackle|gentle push|blend|sprint|jump|grab and throw|throw|walk|push|\brun\b', text, re.I):
+        return True
     if game == 'me2':
         choices = [w for w in words if w['x'] > .5 and w['y'] > .78 and re.search(r'[A-Za-z]{3}',w['text'])]
         if CONVERSATION.search(text) or (len(choices) >= 2 and max(w['y'] for w in choices)-min(w['y'] for w in choices) > .025):
@@ -56,7 +57,8 @@ def play_state(game, words, log):
         return False
     if game == 'halo3' and any(w['x'] > .7 and w['y'] < .2 and re.search(r'\d{2,3}', w['text']) for w in words):
         return True
-    return bool(game in CAMPAIGN and CAMPAIGN[game].search(log))
+    # a save point is only written once this log evidence held, and a process started from it never logs it again
+    return bool(game in CAMPAIGN and (CAMPAIGN[game].search(log) or '[savepoint] restored' in log))
 
 
 def verify_play(game, out, log):

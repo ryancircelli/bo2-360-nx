@@ -94,6 +94,14 @@ class GameplayProof(unittest.TestCase):
         self.assertFalse(self.exercise([], game='gears', log=log, moving=False))
         self.assertFalse(self.exercise([{'text': 'Main Menu', 'x': .5, 'y': .5}], game='gears', log=log))
 
+    def test_savepoint_load_stands_in_for_campaign_log(self):
+        restored = '[savepoint] restored /x/play.sp: frame 1'
+        self.assertTrue(driving.play_state('fallout3', [], restored))
+        self.assertFalse(driving.play_state('fallout3', [{'text': 'GENE Projector', 'x': .5, 'y': .5}], restored))
+        self.assertFalse(driving.play_state('fallout3', [], ''))
+        self.assertTrue(driving.play_state('ac1', [], restored))                  # between hints
+        self.assertFalse(driving.play_state('ac1', [], ''))
+
     def test_ac1_needs_play_state_text_and_movement(self):
         words = [{'text': 'PRESS ANY BUTTON TO INTERACT', 'x': .5, 'y': .8}]
         self.assertFalse(self.exercise(words, game='ac1'))
