@@ -834,7 +834,12 @@ def g_bench(a, G):
     """Deterministic bench of any game: the route sets the frame lock + REX_BENCH_* cvars; wait for '[bench] done', then copy the
     '[bench] json' lines to OUT/run/game.log, where runq's read_bench (result.json 'bench') and abverdict --bench read them."""
     end = time.monotonic() + a.secs
+    started = time.monotonic() + 120   # from a save point the window starts within seconds; none = a load that froze
     while time.monotonic() < end and G.alive() and '[bench] done' not in G.log_text():
+        if a.savepoint and time.monotonic() > started and '[bench] window start' not in G.log_text():
+            G.stop()
+            out_line('FAIL', 'bench', a.game, 'no bench window 120 s after the save-point load (frozen load)', a.out, a.out)
+            return 3
         time.sleep(3)
     text = G.log_text()
     done = '[bench] done' in text
@@ -1396,7 +1401,12 @@ def main():
     if a.gate == 'all':
         return all_inner(a) if inner else g_all(a)
     if inner:
-        return run_inner(a)
+        b = argparse.Namespace(**vars(a))
+        rc = run_inner(a)
+        if rc == 3:   # bench: a save-point load that froze (Forza, now and then) gets one more launch
+            print('gate: frozen load, launching once more', flush=True)
+            rc = run_inner(b)
+        return rc
     return queue_gate(a)
 
 
