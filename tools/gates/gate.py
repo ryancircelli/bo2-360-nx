@@ -507,6 +507,8 @@ def g_play(a, G):
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
     recipe = _condition.load(a.route_file)
+    if a.savepoint:   # the saved moment is already gameplay: skip the story-card milestones as the save run did
+        _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
     try:
         if recipe['game'] != a.game:
             raise ValueError('route game differs from the selected game')
@@ -746,7 +748,22 @@ def g_save(a, G):
     log = cfg.get('save_log')
     at, ff = a.at or cfg.get('save_after_s') or cfg['scene_s'], a.ff or 1
     t_from = G.t0
-    if log:
+    if a.route_file and _condition.load(a.route_file):   # condition route: drive its navigation to verified gameplay, then save there
+        recipe = _condition.load(a.route_file)
+        # a save point only needs live in-control gameplay (HUD state + camera answers), not the one-off story cards (fallout3: the
+        # 'one year later' card flashes by and was missed, which hung the save run in the nursery for 45 min)
+        _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
+        run = _condition.Runner(G, recipe, a.out, _driving)
+        try:
+            run.command('timescale %g' % (a.ff or 1))
+            run.navigate()
+        except (OSError, ValueError, RuntimeError) as e:
+            G.stop()
+            return out_line('FAIL', 'save', a.game, f'never reached verified gameplay: {e}', a.out, a.out)
+        run.command('timescale 1')
+        at, ff, log = 0, 1, 'verified gameplay'
+        t_from = time.monotonic()
+    elif log:
         if not G.wait_log(log, 900):
             G.stop()
             return out_line('FAIL', 'save', a.game, f'never logged "{log}"', a.out, a.out)
@@ -816,7 +833,10 @@ def run_inner(a):
     need_route = a.gate in ('loads', 'shot', 'drive', 'speedrun', 'save', 'savefile') and not a.savepoint
     if a.gate == 'savefile' and a.game not in _saves.PATTERNS:
         return out_line('FAIL', 'savefile', a.game, 'no verified early title-save path for this game yet', a.out, a.out)
-    if need_route or a.route:
+    # a save point of a condition-route game (ac1, fallout3...) still runs the route's play phase: a static saved moment
+    # with no input would read as FROZEN, and the play phase is what proves movement + camera answer after the load
+    cond_save = bool(a.savepoint) and a.gate == 'drive' and GAMES[a.game]['drive'] and _condition.load(resolve_route(a.game, a.route))
+    if need_route or a.route or cond_save:
         a.route_file = resolve_route(a.game, a.route) if (a.route or GAMES[a.game]['drive']) else None
     if need_route and not a.route_file and a.gate != 'shot':
         return out_line('FAIL', a.gate, a.game, 'no drive route for this game yet (pass --route)', a.out, a.out)
@@ -970,10 +990,14 @@ def queue_gate(a, gate=None, game=None):
         if not (a.until or a.savepoint):
             sys.exit('gate loads: --until LOGLINE (the line that says the load finished) or --savepoint NAME')
     timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
-    if gate in ('shot', 'drive', 'savefile'):
+    if gate in ('shot', 'drive', 'savefile', 'save'):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
             timeout = int(a.ready_timeout + route_len(route) + 120)
+            if gate == 'drive' and a.savepoint:   # starts in gameplay: load + the 125 s play phase, not the navigation allowance
+                timeout = int(a.ready_timeout + 400)
+            if gate == 'save':
+                timeout = int(a.ready_timeout + _condition.load(route).get('navigation_timeout_s', 900) + 300)
         elif route:   # a pad route longer than the default (a 30-min drive) must not hit the runq timeout
             timeout = max(timeout, int(a.ready_timeout + route_len(route) + 120))
             if gate == 'savefile':

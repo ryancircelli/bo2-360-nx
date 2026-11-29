@@ -4,9 +4,11 @@
 #include <filesystem>
 #include <fstream>
 #include <utility>
+#include <vector>
 
 #include <rex/cvar.h>
 #include <rex/runtime.h>
+#include <rex/stream.h>
 #include <rex/system/xam/content_manager.h>
 
 using rex::X_STATUS;
@@ -96,4 +98,40 @@ TEST_CASE("ListContent hides and keeps .staging/.old leftovers of the reverted a
   CHECK(std::filesystem::exists(old / "progress.dat"));
   std::error_code ec;
   std::filesystem::remove_all(root, ec);
+}
+
+TEST_CASE("Save point content paths follow the content root of the loading run", "[runtime][content][savepoint]") {
+  auto base = std::filesystem::temp_directory_path() /
+      ("rex-content-sp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto root_a = base / "runA", root_b = base / "runB";   // a gate clones the support folder per run
+  std::filesystem::create_directories(root_a);
+  std::filesystem::create_directories(root_b);
+  REQUIRE(rex::cvar::SetFlagFromCommandLine("content_backup_root", ""));
+  rex::Runtime runtime(root_a);
+  rex::RuntimeConfig config{};
+  config.tool_mode = true;
+  REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
+  rex::system::xam::XCONTENT_AGGREGATE_DATA data{};
+  data.device_id = 1;
+  data.content_type = rex::system::XContentType::kSavedGame;
+  data.title_id = 0x12345678;
+  data.set_file_name("slot1");
+  data.set_display_name(u"Slot");
+  constexpr uint64_t owner = 0xE000000000000001ull;
+  std::vector<uint8_t> file(1 << 16);
+  rex::stream::ByteStream out(file.data(), file.size());
+  {
+    rex::system::xam::ContentManager a(runtime.kernel_state(), root_a / "content");
+    REQUIRE(a.CreateContent("save", owner, data) == X_ERROR_SUCCESS);
+    a.SaveOpenContent(&out);
+  }
+  rex::system::xam::ContentManager b(runtime.kernel_state(), root_b / "content");
+  rex::stream::ByteStream in(file.data(), file.size());
+  b.RestoreOpenContent(&in);
+  auto path = b.GetOpenPackagePath("save");
+  REQUIRE_FALSE(path.empty());
+  CHECK(path.string().find((root_b / "content").string()) == 0);   // the clone's folder, not run A's
+  CHECK(path.string().find(root_a.string()) == std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
 }
