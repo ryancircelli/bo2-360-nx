@@ -656,7 +656,9 @@ std::string FunctionNode::emitCpp(const EmitContext& ctx) const {
       lastWord != 0x7FE00008u /* trap */) {
     const FunctionNode* next = ctx.graph.getFunction(lastEnd);
     // A function that ends in a call ends there unless the scanner recorded the fall-through (7cde78cd).
-    const bool endsInCall = lastId == PPC_INST_BL && !fallThroughs().contains(lastEnd);
+    const auto lastInsn = ppc::decode_instruction(lastEnd - 4, lastWord);
+    const bool endsInCall =
+        lastInsn.is_call() && !lastInsn.is_conditional() && !fallThroughs().contains(lastEnd);
     if (next && next != this && next->authority() != FunctionAuthority::IMPORT && !endsInCall) {
       const std::string nextName =
           next->name().empty() ? fmt::format("sub_{:08X}", lastEnd) : next->name();
