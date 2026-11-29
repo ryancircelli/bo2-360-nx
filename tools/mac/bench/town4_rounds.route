@@ -19,5 +19,5 @@ REX_HID_VIRTUAL_PAD_GUEST_TIME = true
 REX_BENCH_FRAMES = 600
 REX_BENCH_ROUNDS = 4
 REX_BENCH_WARMUP_FRAMES = 60
-# boot at 2x guest time; the bench drops it to 1x when it arms (player in a match)
-REX_GUEST_TIME_SCALE = 2
+# boot at normal speed: a 2x boot faulted ~1 in 10 Town loads (read of guest 1 in sub_824D71E0, bo2-town-load-fault)
+REX_GUEST_TIME_SCALE = 1
