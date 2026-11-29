@@ -18,11 +18,8 @@
 #include <string>
 
 #include <rex/chrono/chrono_steady_cast.h>
-<<<<<<< HEAD
 #include <rex/cvar.h>
-=======
 #include <rex/kernel/xboxkrnl/guest_exception.h>
->>>>>>> origin/bench-savepoint-start
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/kernel/xboxkrnl/rtl.h>
 #include <rex/kernel/xboxkrnl/threading.h>
