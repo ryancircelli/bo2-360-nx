@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits>
 #include <mutex>
 
@@ -337,8 +338,9 @@ uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {
   } else if (!guest_ms) {
     return 0;
   }
-  uint64_t scaled_ms =
-      static_cast<uint64_t>((static_cast<uint64_t>(guest_ms) * guest_time_scalar_));
+  // Guest time runs guest_time_scalar_ times host time, so a guest wait is that much shorter on the host.
+  // Rounded up: a non-zero wait stays non-zero, or a sleeping poll loop would spin.
+  uint64_t scaled_ms = static_cast<uint64_t>(std::ceil(static_cast<double>(guest_ms) / guest_time_scalar_));
   return static_cast<uint32_t>(std::min(scaled_ms, max));
 }
 
@@ -353,12 +355,11 @@ int64_t Clock::ScaleGuestDurationFileTime(int64_t guest_file_time) {
     // Absolute time.
     uint64_t guest_time = Clock::QueryGuestSystemTime();
     int64_t relative_time = guest_file_time - static_cast<int64_t>(guest_time);
-    int64_t scaled_time = static_cast<int64_t>(relative_time * guest_time_scalar_);
+    int64_t scaled_time = static_cast<int64_t>(relative_time / guest_time_scalar_);
     return static_cast<int64_t>(guest_time) + scaled_time;
   } else {
     // Relative time.
-    uint64_t scaled_file_time =
-        static_cast<uint64_t>((static_cast<uint64_t>(guest_file_time) * guest_time_scalar_));
+    int64_t scaled_file_time = static_cast<int64_t>(guest_file_time / guest_time_scalar_);
     // TODO(benvanik): check for overflow?
     return scaled_file_time;
   }
@@ -369,14 +370,10 @@ void Clock::ScaleGuestDurationTimeval(int32_t* tv_sec, int32_t* tv_usec) {
     return;
   }
 
-  uint64_t scaled_sec = static_cast<uint64_t>(static_cast<uint64_t>(*tv_sec) * guest_time_scalar_);
-  uint64_t scaled_usec =
-      static_cast<uint64_t>(static_cast<uint64_t>(*tv_usec) * guest_time_scalar_);
-  if (scaled_usec > std::numeric_limits<uint32_t>::max()) {
-    uint64_t overflow_sec = scaled_usec / 1000000;
-    scaled_usec -= overflow_sec * 1000000;
-    scaled_sec += overflow_sec;
-  }
+  const uint64_t usec = static_cast<uint64_t>(
+      (static_cast<uint64_t>(*tv_sec) * 1000000 + static_cast<uint64_t>(*tv_usec)) / guest_time_scalar_);
+  uint64_t scaled_sec = usec / 1000000;
+  uint64_t scaled_usec = usec % 1000000;
   *tv_sec = int32_t(scaled_sec);
   *tv_usec = int32_t(scaled_usec);
 }

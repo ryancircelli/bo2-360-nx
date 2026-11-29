@@ -32,3 +32,20 @@ TEST_CASE("guest clock runs at host speed times the time scalar", "[clock]") {
   CHECK(r2 < 2.04);
   Clock::set_guest_time_scalar(1.0);
 }
+
+// A guest that sleeps 100 ms must see 100 ms pass on its own clock: the host wait shrinks as the clock speeds up.
+TEST_CASE("guest wait durations shrink by the time scalar", "[clock]") {
+  Clock::set_guest_time_scalar(2.0);
+  CHECK(Clock::ScaleGuestDurationMillis(100) == 50);
+  CHECK(Clock::ScaleGuestDurationMillis(1) == 1);  // never rounds a real wait down to a spin
+  CHECK(Clock::ScaleGuestDurationMillis(0) == 0);
+  CHECK(Clock::ScaleGuestDurationMillis(0xFFFFFFFFu) == 0xFFFFFFFFu);  // infinite stays infinite
+  CHECK(Clock::ScaleGuestDurationFileTime(-1000000) == -500000);
+  int32_t sec = 3, usec = 500000;
+  Clock::ScaleGuestDurationTimeval(&sec, &usec);
+  CHECK(sec == 1);
+  CHECK(usec == 750000);
+  Clock::set_guest_time_scalar(1.0);
+  CHECK(Clock::ScaleGuestDurationMillis(100) == 100);
+  CHECK(Clock::ScaleGuestDurationFileTime(-1000000) == -1000000);
+}
