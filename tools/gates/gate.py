@@ -850,6 +850,15 @@ def g_bench(a, G):
     for d in (os.path.join(a.out, 'run'), a.out):   # runq reads OUT/game.log
         open(os.path.join(d, 'game.log'), 'w').write('\n'.join(lines) + '\n')
     n = sum('[bench] json' in l for l in lines)
+    if n and os.environ.get('RUNQ_JOB') and os.path.realpath(a.out) != os.path.realpath(os.environ.get('RUNQ_OUT', a.out)):
+        # one of several runs packed in one runq job: runq writes result.json only for the job's own folder; abverdict reads this one
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        spec = importlib.util.spec_from_loader('runq_mod', SourceFileLoader('runq_mod', RUNQ))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rb = mod.read_bench(os.path.join(a.out, 'run'))
+        json.dump(dict(status='done', solo=True, bench=rb), open(os.path.join(a.out, 'result.json'), 'w'))
     if a.savepoint and not alive and '[bench] window start' not in text:   # died in the load (Forza SIGBUS now and then): one more launch
         out_line('FAIL', 'bench', a.game, f'game died before the bench window (exit {G.exit_code()})', a.out, a.out)
         return 3
