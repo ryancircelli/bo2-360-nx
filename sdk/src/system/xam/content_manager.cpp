@@ -784,6 +784,22 @@ static X_RESULT ExtractEntry(rex::filesystem::Entry* entry,
   return X_ERROR_SUCCESS;
 }
 
+// Save points keep content paths relative to the content root when they sit under it, so a load on a cloned
+// support folder (gates clone one per run) mounts the clone's folders, not the saving run's. Outside the root: absolute.
+static void WriteRootedPath(stream::ByteStream* stream, const std::filesystem::path& root,
+                            const std::filesystem::path& path) {
+  auto rel = path.lexically_relative(root);
+  const bool under = !root.empty() && !rel.empty() && *rel.begin() != "..";
+  stream->Write<uint8_t>(under ? 1 : 0);
+  stream->Write(rex::path_to_utf8(under ? rel : path));
+}
+
+static std::filesystem::path ReadRootedPath(stream::ByteStream* stream, const std::filesystem::path& root) {
+  const bool under = stream->Read<uint8_t>() != 0;
+  auto p = rex::to_path(stream->Read<std::string>());
+  return under ? root / p : p;
+}
+
 void ContentManager::SaveOpenContent(stream::ByteStream* stream) {
   auto global_lock = global_critical_region_.Acquire();
   stream->Write<int32_t>(content_device_id_);
@@ -791,7 +807,7 @@ void ContentManager::SaveOpenContent(stream::ByteStream* stream) {
   for (auto& [key, pkg] : open_packages_) {
     stream->Write<int32_t>(pkg->device_id());
     stream->Write(pkg->root_name());
-    stream->Write(rex::path_to_utf8(pkg->package_path()));
+    WriteRootedPath(stream, root_path_, pkg->package_path());
     stream->Write(&pkg->GetPackageContentData(), sizeof(XCONTENT_AGGREGATE_DATA));
     stream->Write<uint32_t>(pkg->GetPackageLicense());
   }
@@ -803,7 +819,7 @@ void ContentManager::SaveOpenContent(stream::ByteStream* stream) {
   stream->Write<uint32_t>(uint32_t(closed.size()));
   for (auto& [id, path] : closed) {
     stream->Write<int32_t>(id);
-    stream->Write(rex::path_to_utf8(path));
+    WriteRootedPath(stream, root_path_, path);
   }
 }
 
@@ -817,7 +833,7 @@ void ContentManager::RestoreOpenContent(stream::ByteStream* stream) {
   for (uint32_t n = stream->Read<uint32_t>(); n; --n) {
     const int id = stream->Read<int32_t>();
     const auto root = stream->Read<std::string>();
-    const auto path = rex::to_path(stream->Read<std::string>());
+    const auto path = ReadRootedPath(stream, root_path_);
     XCONTENT_AGGREGATE_DATA data;
     stream->Read(&data, sizeof(data));
     auto* pkg = new ContentPackage(kernel_state_, root, data, path, id);
@@ -827,7 +843,7 @@ void ContentManager::RestoreOpenContent(stream::ByteStream* stream) {
   auto fs = kernel_state_->file_system();
   for (uint32_t n = stream->Read<uint32_t>(); n; --n) {
     const int id = stream->Read<int32_t>();
-    const auto path = rex::to_path(stream->Read<std::string>());
+    const auto path = ReadRootedPath(stream, root_path_);
     g_content_devices[id] = path;
     auto device = std::make_unique<rex::filesystem::HostPathDevice>(
         fmt::format("\\Device\\Content\\{0}\\", id), path, false, /*allow_share_delete=*/true);
