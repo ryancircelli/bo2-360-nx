@@ -55,6 +55,19 @@ const uint32_t g_watch = [] {
   const auto* now = reinterpret_cast<const rex::be<uint32_t>*>(Host(base, ctx.r3.u32 - dst + g_watch));
   REXLOG_INFO("[watch] {} dst {:08X} n {} src/value {:08X} lr {:08X}: now {:08X} {:08X} {:08X}", what, ctx.r3.u32, n,
               ctx.r4.u32, uint32_t(ctx.lr), uint32_t(now[0]), uint32_t(now[1]), uint32_t(now[2]));
+#if !defined(BO2_GAME_CAMPAIGN)
+  // A copy out of the zone loader's decompressed blocks (sub_822AD5D8: 0x8080-byte buffers from 0x82D93580, each
+  // with compressed pointer, compressed size, bytes left, read offset and a busy byte from + 0x8020): its state too,
+  // to tell a block read before its job finished (busy 1) from a block that was decompressed wrong.
+  constexpr uint32_t kBlocks = 0x82D93580, kBlockSize = 0x8080;
+  const uint32_t at = ctx.r4.u32 - kBlocks;
+  if (what[0] == 'c' && at < 8 * kBlockSize) {
+    const auto* state = reinterpret_cast<const rex::be<uint32_t>*>(Host(base, kBlocks + at / kBlockSize * kBlockSize + 0x8020));
+    REXLOG_INFO("[watch]   from loader block {} + {:04X}: compressed {:08X} + {}, left {}, offset {:04X}, busy {}",
+                at / kBlockSize, at % kBlockSize, uint32_t(state[0]), uint32_t(state[1]), uint32_t(state[2]),
+                uint32_t(state[3]), uint32_t(state[4]) >> 24);
+  }
+#endif
 }
 
 // r3 = dst, r4 = src, r5 = byte count; returns dst in r3 (untouched).
