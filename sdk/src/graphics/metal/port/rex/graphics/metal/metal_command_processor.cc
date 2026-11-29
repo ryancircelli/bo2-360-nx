@@ -10610,8 +10610,9 @@ bool MetalCommandProcessor::IssueCopy() {
         static_cast<const uint8_t*>(buffer->contents()) + written_address;
     std::memcpy(destination, source, written_length);
     NoteMorphReadback(source, written_address, written_length, false);
-  } else if (written_length && read_watch_active_ &&
-             REXCVAR_GET(metal_resolve_readback_max_bytes) <= 0) {
+  } else if (written_length && read_watch_active_) {
+    // The watch replaces metal_resolve_readback_max_bytes (old per-game
+    // settings files still carry it).
     MTL::Buffer* scaled = nullptr;
     bool watch = true;
     if (texture_cache_->IsDrawResolutionScaled() && !resolve_plan.native) {
@@ -10636,6 +10637,14 @@ bool MetalCommandProcessor::IssueCopy() {
           scaled = nullptr;
           watch = false;
         }
+      }
+    }
+    if (written_length >= (64u << 10)) {
+      static uint32_t logged = 0;
+      if (logged < 32) {
+        ++logged;
+        REXLOG_INFO("[read-watch] arm 0x{:08X}+{} scaled={} watched={}",
+                    written_address, written_length, scaled != nullptr, watch);
       }
     }
     if (watch) ArmReadWatch(written_address, written_length, scaled);
