@@ -321,6 +321,47 @@ TEST_CASE("Starting a deferred overlapped call clears the caller's event", "[run
   CHECK(wait_status.load(std::memory_order_acquire) == uint32_t(X_STATUS_TIMEOUT));
 }
 
+TEST_CASE("Deferred overlapped calls queued together all complete about 100 ms later", "[runtime][overlapped]") {
+  rex::Runtime runtime(std::filesystem::current_path());
+  rex::RuntimeConfig config{};
+  config.tool_mode = true;
+  REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
+  auto* ks = runtime.kernel_state();
+
+  constexpr int kCalls = 5;  // one after another these took 5 x 100 ms
+  uint32_t overlapped[kCalls];
+  for (auto& o : overlapped) {
+    o = ks->memory()->SystemHeapAlloc(sizeof(rex::system::XAM_OVERLAPPED));
+    REQUIRE(o != 0);
+    *ks->memory()->TranslateVirtual<rex::system::XAM_OVERLAPPED*>(o) = {};
+  }
+  auto start = std::chrono::steady_clock::now();
+  auto caller = rex::system::object_ref<rex::system::XHostThread>(
+      new rex::system::XHostThread(ks, 128 * 1024, 0, [&]() {
+        for (auto o : overlapped) {
+          ks->CompleteOverlappedDeferred([]() {}, o, 0);
+        }
+        return 0;
+      }));
+  REQUIRE(caller->Create() == X_STATUS_SUCCESS);
+  REQUIRE(caller->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+  auto done = [&]() {
+    for (auto o : overlapped) {
+      if (rex::system::XOverlappedGetResult(ks->memory()->TranslateVirtual(o)) == X_ERROR_IO_PENDING) {
+        return false;
+      }
+    }
+    return true;
+  };
+  while (!done() && std::chrono::steady_clock::now() - start < std::chrono::seconds(2)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  auto took = std::chrono::steady_clock::now() - start;
+  CHECK(done());
+  CHECK(took >= std::chrono::milliseconds(95));
+  CHECK(took < std::chrono::milliseconds(350));
+}
+
 TEST_CASE("A guest object body that is initialised again gets a fresh host object", "[runtime][object]") {
   rex::Runtime runtime(std::filesystem::current_path());
   rex::RuntimeConfig config{};
