@@ -183,6 +183,9 @@ class Runner:
                 if rule.get('once'): rule['_done'] = True
                 for cmd in rule['commands']:
                     self.command(cmd)
+                # A menu that animates between screens (Gears: about 1 s) still shows the old text
+                # right after the press; acting on that frame presses twice.
+                if rule['commands']: time.sleep(self.recipe.get('settle_s', 0))
                 if rule.get('mark_on_seen'):
                     self.milestones.append(dict(name=rule['mark'],before=current['path'],after=current['path'],commands=rule['commands']))
                     self.save()

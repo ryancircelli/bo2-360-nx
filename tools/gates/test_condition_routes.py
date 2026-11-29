@@ -1,6 +1,7 @@
 """No-game regressions for cinematic false positives and input-response evidence."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -148,6 +149,20 @@ class ConditionRoutes(unittest.TestCase):
             self.assertEqual(routes.load(path)['game'],game)
             self.assertEqual(gate.route_env(path),{'REX_HID_VIRTUAL_PADS':'1'})
             self.assertGreaterEqual(gate.route_len(path), 120)
+
+    def test_gears_reload_picks_continue_on_the_screens_the_recogniser_really_reads(self):
+        # Screen texts from the failed reload of 2026-11-27 (staged-save6-gears/reload/play.json).
+        hub = 'CAMPAIGN SINGLE PLAYER SPLIT - SCREEN JOIN CO-OP GAME HOST CO-OP GAME'
+        single = 'SINGLE PLAYER NEW CAMPAIGN CONTINUE CAMPAIGN LOAD PREVIOUS CHAPTER START A NEW CAMPAIGN FROM THE BEGINNING.'
+        rules = gate.gears_reload_navigation(routes.load(HERE/'routes'/'gears-play.route')['navigation'])
+        def act(text):
+            rule = next(r for r in rules if re.search(r['text'], text, re.I) and not r.get('_done'))
+            if rule.get('once'): rule['_done'] = True
+            return rule['commands']
+        self.assertEqual(act(hub), ['press a 600'])
+        self.assertEqual(act(hub), [])
+        self.assertEqual(act(single), ['press down 600'])
+        self.assertEqual(act(single), ['press a 600'])
 
 
 if __name__ == '__main__':
