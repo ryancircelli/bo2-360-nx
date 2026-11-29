@@ -10824,21 +10824,36 @@ void MetalCommandProcessor::ServeReadWatch(uint32_t start, uint32_t length) {
       if (r.end > start && r.start < end) need = std::max(need, r.submission);
     }
   }
+  const bool on_cp = system::XThread::IsInThread(worker_thread_.get());
+  if (on_cp) {
+    // The command processor cannot wait for its own open submission: copy
+    // what has landed, hand in-flight ranges to the copy-after-completion
+    // path, and unwatch (not a timeout).
+    auto lock = rex::thread::global_critical_region::AcquireDirect();
+    const uint64_t completed = GetCompletedSubmission();
+    ReadWatchRetireLocked(start, end, completed, true);
+    for (const ReadWatchRange& r : read_watch_ranges_) {
+      // shortcut: an in-flight scaled range touched by the CP keeps stale
+      // guest bytes; route it through MorphReadbackScaled if a game shows it.
+      if (r.end > start && r.start < end && !r.scaled) {
+        shared_memory_->NoteMemexportReadback(r.start, r.end - r.start,
+                                              r.submission, false);
+      }
+    }
+    ReadWatchRetireLocked(start, end, 0, false);
+    ++read_watch_serves_;
+    return;
+  }
   bool waited_ok = true;
   if (need > GetCompletedSubmission()) {
     ++read_watch_waits_;
     const auto t0 = std::chrono::steady_clock::now();
-    // The command processor thread cannot wait for its own open submission.
-    if (!system::XThread::IsInThread(worker_thread_.get())) {
-      std::unique_lock<std::mutex> lock(completion_mutex_);
-      waited_ok = completion_cond_.wait_for(
-          lock, std::chrono::milliseconds(500), [&] {
-            return completed_command_buffers_.load(std::memory_order_acquire) >=
-                   need;
-          });
-    } else {
-      waited_ok = false;
-    }
+    std::unique_lock<std::mutex> lock(completion_mutex_);
+    waited_ok = completion_cond_.wait_for(
+        lock, std::chrono::milliseconds(500), [&] {
+          return completed_command_buffers_.load(std::memory_order_acquire) >=
+                 need;
+        });
     read_watch_wait_us_ += uint64_t(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - t0)
