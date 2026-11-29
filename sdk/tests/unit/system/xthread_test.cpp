@@ -114,6 +114,7 @@ TEST_CASE("A thread created suspended can be suspended again from outside", "[th
   rex::thread::Thread::CreationParameters params;
   params.create_suspended = true;
   auto thread = rex::thread::Thread::Create(params, [&]() {
+    rex::thread::GuestCodeScope game(true);  // a suspend from outside parks a thread only in game code
     while (!stop.load(std::memory_order_acquire)) {
       ticks.fetch_add(1, std::memory_order_relaxed);
     }
