@@ -680,6 +680,16 @@ u32 NetDll_XNetGetConnectStatus_entry(u32 caller, u32 in_addr) {
   return 2;
 }
 
+// A new session key pair: an 8-byte key id and a 16-byte key, both random. The top bits of the key id's first
+// byte give the session type; zero = System Link, the only kind this machine can host.
+u32 NetDll_XNetCreateKey_entry(u32 caller, mapped_void xnkid, mapped_void xnkey) {
+  if (!xnkid || !xnkey) return 0x80070057;  // E_INVALIDARG
+  NetDll_XNetRandom_entry(caller, xnkid, 8);
+  NetDll_XNetRandom_entry(caller, xnkey, 16);
+  xnkid.as<uint8_t*>()[0] &= 0x0F;
+  return 0;
+}
+
 u32 NetDll_XNetRegisterKey_entry(u32 caller, mapped_void xnkid, mapped_void xnkey) {
   return 0;
 }
@@ -1291,7 +1301,7 @@ REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpShutdown, 0);
 REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpStartup, 0);
 REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpWriteData, 0);
 REX_EXPORT(__imp__NetDll_XNetConnect, rex::kernel::xam::NetDll_XNetConnect_entry)
-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+REX_EXPORT(__imp__NetDll_XNetCreateKey, rex::kernel::xam::NetDll_XNetCreateKey_entry)
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
