@@ -17,10 +17,13 @@
 // CRT memcpy only copies forwards (memmove's dst < src case), and the VMX copies clear destination lines with dcbzl
 // before reading the source, so they never supported overlap at all.
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include <rex/hook.h>
+#include <rex/logging.h>
 #include <rex/system/xmemory.h>
 
 #include "bo2zm_page_writes.h"
@@ -32,6 +35,26 @@ namespace {
 
 inline uint8_t* Host(uint8_t* base, uint32_t guest) {
   return rex::memory::GuestPtr<uint8_t*>(base, guest);
+}
+
+// The three physical views (A, C, E) are one memory: compare writes by physical address.
+inline uint32_t Flat(uint32_t guest) { return guest >= 0xA0000000 ? guest & 0x1FFFFFFF : guest; }
+
+// Fault hunting: BO2ZM_WATCH_WRITES=<hex guest address> logs every copy and fill here that touches the 12 bytes
+// there: who wrote (lr), from where, and what landed. Town load fault: A676E300 (reports/theory-bo2-faults.md).
+const uint32_t g_watch = [] {
+  const char* text = std::getenv("BO2ZM_WATCH_WRITES");
+  return text ? Flat(uint32_t(std::strtoul(text, nullptr, 16))) : 0;
+}();
+
+[[gnu::noinline]] void LogWatched(const char* what, PPCContext& ctx, uint8_t* base, uint32_t n) {
+  const uint32_t dst = Flat(ctx.r3.u32);
+  static std::atomic<int> lines{0};
+  if (dst >= uint64_t(g_watch) + 12 || uint64_t(dst) + n <= g_watch || lines++ >= 200) return;
+  // Read back through the writer's own view.
+  const auto* now = reinterpret_cast<const rex::be<uint32_t>*>(Host(base, ctx.r3.u32 - dst + g_watch));
+  REXLOG_INFO("[watch] {} dst {:08X} n {} src/value {:08X} lr {:08X}: now {:08X} {:08X} {:08X}", what, ctx.r3.u32, n,
+              ctx.r4.u32, uint32_t(ctx.lr), uint32_t(now[0]), uint32_t(now[1]), uint32_t(now[2]));
 }
 
 // r3 = dst, r4 = src, r5 = byte count; returns dst in r3 (untouched).
@@ -52,6 +75,7 @@ inline void Move(PPCContext& ctx, uint8_t* base) {
       bo2zm::mod_hud_fit::AfterCopy(ctx, base);
 #endif
     bo2zm::page_writes::MarkGuest(ctx.r3.u32, n);
+    if (g_watch) [[unlikely]] LogWatched("copy", ctx, base, n);
   }
 }
 
@@ -61,6 +85,7 @@ inline void Fill(PPCContext& ctx, uint8_t* base) {
   if (n != 0) [[likely]] {
     std::memset(Host(base, ctx.r3.u32), int(ctx.r4.u32 & 0xFF), n);
     bo2zm::page_writes::MarkGuest(ctx.r3.u32, n);
+    if (g_watch) [[unlikely]] LogWatched("fill", ctx, base, n);
   }
 }
 
