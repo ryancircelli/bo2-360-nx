@@ -546,14 +546,7 @@ def g_savefile(a, G):
             raise RuntimeError('fresh reload control channel never answered')
         recipe = dict(recipe, navigation_timeout_s=300)
         if a.game == 'gears':
-            # The single-player menu defaults to New Campaign even when a save
-            # exists. Explicitly select Continue during the reload half.
-            # Never accept New Campaign in the reload half: back out of its prompts and re-pick Continue.
-            # The hub screen needs exactly one A; repeats land on the single-player menu and start New Campaign.
-            recipe['navigation'] = [dict(text=r'SPLIT.?SCREEN', commands=['press a 600'], once=True),
-                                    dict(text=r'SPLIT.?SCREEN', commands=[])] + [dict(text=r'SELECT\s+DIFFICULTY|CHECKPOINT\s+OVERWRITE', commands=['press b 600'], reset=True, once=True),
-                                    dict(text=r'CONTINUE.{0,20}LOAD\s+PREV',
-                                         commands=['press down 600'], once=True)] + recipe['navigation']
+            recipe = dict(recipe, navigation=gears_reload_navigation(recipe['navigation']), settle_s=2)
         state = _condition.Runner(reload_game, recipe, reload_out, _driving).navigate()
         evidence['reload_state'] = state
         # The title may rewrite its checkpoint after loading it; a New Campaign
@@ -1122,6 +1115,20 @@ def game_word(game):
 
 
 # ----------------------------------------------------------------------------------------------- cli
+
+def gears_reload_navigation(base):
+    """Menu rules for the Gears reload half: pick Continue Campaign, never New Campaign.
+
+    The single-player menu opens on New Campaign even when a checkpoint exists, so it takes one
+    Down before A. The hub takes exactly one A; a second A is already New Campaign.
+    The text recogniser reads the hub entry as "SPLIT - SCREEN" (with spaces).
+    """
+    return [dict(text=r'SPLIT.{0,3}SCREEN', commands=['press a 600'], once=True),
+            dict(text=r'SPLIT.{0,3}SCREEN', commands=[]),
+            dict(text=r'SELECT\s+DIFFICULTY|CHECKPOINT\s+OVERWRITE', commands=['press b 600'], reset=True, once=True),
+            dict(text=r'CONTINUE.{0,20}LOAD\s+PREV', commands=['press down 600'], once=True)] + list(base)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
