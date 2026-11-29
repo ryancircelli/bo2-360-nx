@@ -239,7 +239,8 @@ struct WaitHandleRewindState {
   uint64_t word = 0;
   uint64_t auxiliary = 0;
   uintptr_t owner = 0;
-  void* blocks = nullptr;
+  void* blocks = nullptr;       // head of the stack-resident wait records (blocks / wait queue)
+  void* blocks_tail = nullptr;  // tail of the wait queue (POSIX non-fast-wait path)
   uint32_t waiters = 0;
 };
 
