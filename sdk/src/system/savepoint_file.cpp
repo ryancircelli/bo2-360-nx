@@ -4,7 +4,7 @@
  *
  * File (little endian): "REXSP2\0\0", u32 version, u8 uuid[16] (main executable LC_UUID ^ librexruntime LC_UUID), u32 frame,
  *   u32 heap count, per heap {u32 base, u32 physical, u32 unreserved pages, u32 n, u64 page entries[n]},
- *   u32 region count, per region {u32 space (0 virtual, 1 physical), u32 base, u32 size, u32 protect,
+ *   u32 region count, per region {u32 space (0 virtual, 1 physical, 2 virtual reserved-not-committed), u32 base, u32 size, u32 protect,
  *   bytes}, u32 GPU state size, GPU state bytes (GraphicsFileHook), u32 GPU-written pages size, the pages
  *   ({u32 physical address, u32 size, bytes} each), u32 'END!'.
  * Guest memory is saved as the CPU sees it; the pages only the GPU copy holds current go back into the GPU
@@ -12,6 +12,7 @@
  */
 
 #include <rex/system/savepoint.h>
+#include <rex/memory/utils.h>
 
 #include <atomic>
 #include <chrono>
@@ -41,6 +42,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/audio/audio_system.h>
+#include <rex/audio/xma/decoder.h>
 #include <rex/input/input_system.h>
 #include <rex/runtime.h>
 #include <rex/system/kernel_state.h>
@@ -87,7 +89,7 @@ void VisitInProcessSnapshot(
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr char kMagic[8] = {'R', 'E', 'X', 'S', 'P', '2', 0, 0};
-constexpr uint32_t kVersion = 13;  // 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
+constexpr uint32_t kVersion = 16;  // 16: XMA decoder state, 15: blocked threads keep FPCR, 14: decommitted 64 KB-heap pages kept, 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
 constexpr uint64_t kArenaSize = 0x120000000ull;  // virtual + physical guest views (xmemory.cpp)
 constexpr uint32_t kEnd = 0x21444E45;  // "END!"
 
@@ -369,6 +371,8 @@ std::string AnalyzeThread(XThread* t, const arm_thread_state64_t& gp, const arm_
   int i0 = -1;
   arm_thread_state64_t at_i0{};
   arm_neon_state64_t neon_i0{};
+  // FPCR holds the guest's FP mode (FPSCR NI / VSCR NJ flush-to-zero, rounding); zero here ran blocked threads IEEE after a load
+  neon_i0.__fpcr = neon.__fpcr, neon_i0.__fpsr = neon.__fpsr;
   // Another thread's registers go in through unw_set_reg (a hand-filled unw_context_t does not unwind).
   // Syscall stubs have no unwind info, so when unwinding from pc stops at once, start at the caller (lr).
   auto walk = [&](uint64_t start_ip) {
@@ -556,6 +560,11 @@ void DiagWaitObject(const char* when, uint32_t thread, const ::PPCContext* ctx) 
     return heap && heap->QueryRegionInfo(a & ~0xFFFu, &info) && (info.state & memory::kMemoryAllocationCommit) &&
            (info.protect & memory::kMemoryProtectRead);
   };
+  if (!obj && readable(h)) {  // a critical section or embedded KEVENT: header, lock count, recursion, owner
+    auto* w = mem->TranslateVirtual<rex::be<uint32_t>*>(h);
+    std::fprintf(stderr, "[savepoint] %s   words %08X: %08X %08X %08X %08X %08X %08X %08X\n", when, h, uint32_t(w[0]),
+                 uint32_t(w[1]), uint32_t(w[2]), uint32_t(w[3]), uint32_t(w[4]), uint32_t(w[5]), uint32_t(w[6]));
+  }
   for (int i = 0; i < 10 && readable(sp); ++i) {
     uint32_t back = memory::load_and_swap<uint32_t>(mem->TranslateVirtual(sp));
     if (back <= sp || !readable(back - 8)) break;
@@ -761,6 +770,20 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
     auto* audio = dynamic_cast<rex::audio::AudioSystem*>(Runtime::instance()->audio_system());
     bs.Write<uint32_t>(audio ? 1 : 0);
     if (audio) audio->Save(&bs);
+    // XMA decoder host state (registers, context bitmap, per-context decode state); without it every context
+    // comes back unallocated and the game's sound streaming spins on output that never arrives.
+    auto* xma = audio ? audio->xma_decoder() : nullptr;
+    bs.Write<uint32_t>(xma ? 1 : 0);
+    if (xma) {
+      rex::audio::XmaDecoder::SavepointState xs;
+      xma->CaptureSavepoint(xs);
+      bs.Write<uint32_t>(uint32_t(xs.registers.size()));
+      for (uint32_t v : xs.registers) bs.Write<uint32_t>(v);
+      bs.Write<uint32_t>(uint32_t(xs.bitmap.size()));
+      for (uint64_t v : xs.bitmap) bs.Write<uint64_t>(v);
+      bs.Write<uint32_t>(uint32_t(xs.contexts.size()));
+      for (auto& c : xs.contexts) bs.Write(&c, sizeof c);
+    }
     kernel_len = bs.offset();
   };
   SavepointStats st;
@@ -1055,6 +1078,16 @@ bool LoadSavepointFile(const std::string& path) {
   for (uint32_t i = 0; in.ok && i < region_count; ++i) {
     uint32_t space = in.U32(), base = in.U32(), size = in.U32(), protect = in.U32();
     auto* data = in.Take(size);
+    if (space == 2 && data) {  // reserved, not committed (savepoint.cpp CollectRegions): host bytes only
+      uint8_t* host = mem->virtual_membase() + base;
+      if (!rex::memory::Protect(host, size, rex::memory::PageAccess::kReadWrite, nullptr)) {
+        SPLOAD_ERR("[savepoint] load: reserved region {:08X} +{:X} cannot be restored", base, size);
+        return false;
+      }
+      std::memcpy(host, data, size);
+      bytes += size;
+      continue;
+    }
     auto* heap = space == 0 ? mem->LookupHeap(base) : mem->GetPhysicalHeap();
     if (!data || !heap || !heap->Protect(base, size, rw)) {
       SPLOAD_ERR("[savepoint] load: region {}:{:08X} +{:X} cannot be restored", space, base, size);
@@ -1208,6 +1241,29 @@ bool LoadSavepointFile(const std::string& path) {
       return false;
     }
   }
+  if (kbs.Read<uint32_t>()) {
+    static_assert(std::is_trivially_copyable_v<rex::audio::XmaContext::SavepointState>);
+    rex::audio::XmaDecoder::SavepointState xs;
+    xs.registers.resize(kbs.Read<uint32_t>());
+    for (auto& v : xs.registers) v = kbs.Read<uint32_t>();
+    xs.bitmap.resize(kbs.Read<uint32_t>());
+    for (auto& v : xs.bitmap) v = kbs.Read<uint64_t>();
+    xs.contexts.resize(kbs.Read<uint32_t>());
+    for (auto& c : xs.contexts) kbs.Read(&c, sizeof c);
+    auto* audio = dynamic_cast<rex::audio::AudioSystem*>(Runtime::instance()->audio_system());
+    auto* xma = audio ? audio->xma_decoder() : nullptr;
+    rex::audio::XmaDecoder::SavepointState now;  // the live decoder's shape
+    if (xma) xma->CaptureSavepoint(now);
+    if (!xma || xs.registers.size() != now.registers.size() || xs.bitmap.size() != now.bitmap.size() ||
+        xs.contexts.size() != now.contexts.size()) {
+      SPLOAD_ERR("[savepoint] load: XMA decoder state does not fit this decoder");
+      return false;
+    }
+    const bool paused = xma->is_paused();
+    if (!paused) xma->Pause();
+    xma->RewindSavepoint(xs);
+    if (!paused) xma->Resume();
+  }
 
   verify_words("after objects");
   auto t1 = Clock::now();
@@ -1284,6 +1340,7 @@ bool LoadSavepointFile(const std::string& path) {
       arm_thread_state64_set_lr_fptr(mc->__ss, resume);
       arm_thread_state64_set_pc_fptr(mc->__ss, resume);
       for (int r = 8; r <= 15; ++r) mc->__ns.__v[r] = rec.neon.__v[r];
+      mc->__ns.__fpcr = rec.neon.__fpcr;
       if (ok) info.host_fiber = hf;
     }
     if (!info.host_fiber) {
