@@ -12,6 +12,8 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,10 @@
 #include <rex/ui/imgui_dialog.h>
 
 struct ImFont;
+namespace rex::ui {
+class ImmediateDrawer;
+class ImmediateTexture;
+}  // namespace rex::ui
 struct ImFontAtlas;
 struct ImDrawList;
 struct ImVec2;
@@ -84,6 +90,8 @@ class GuideDialog : public ImGuiDialog {
     /// Which pad the game must not see now (UI thread): a player who took the
     /// Guide over, kAllPads while the holder's pad is gone, or the holder again.
     std::function<void(int user)> take_over;
+    // Draws item images (guide::Item::image); none shown without it.
+    ImmediateDrawer* images = nullptr;
   };
 
   /// owner: the player whose pad drives the Guide (-1: opened from the
@@ -203,6 +211,9 @@ class GuideDialog : public ImGuiDialog {
     std::string name;
   };
   std::vector<HitRect> hits_;
+  // guide::Item::image path -> {file mtime, texture}; reloaded when the file changes.
+  std::map<std::string, std::pair<int64_t, std::unique_ptr<ImmediateTexture>>> images_;
+  ImmediateTexture* Image(const std::string& path);
 };
 
 }  // namespace rex::ui

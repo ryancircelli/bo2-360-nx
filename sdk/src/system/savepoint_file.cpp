@@ -1437,6 +1437,22 @@ bool LoadSavepointFile(const std::string& path) {
   return true;
 }
 
+std::string CheckSavepointFile(const std::string& path) {
+  int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) return "no file";
+  uint8_t head[28];
+  const bool full = ::read(fd, head, sizeof head) == ssize_t(sizeof head);
+  ::close(fd);
+  uint32_t version = 0;
+  if (full) std::memcpy(&version, head + 8, 4);
+  if (!full || std::memcmp(head, kMagic, 8) != 0 || version != kVersion)
+    return fmt::format("saved in an older format (version {}, this build reads {})", version, kVersion);
+  uint8_t uuid[16];
+  if (!MainUuid(uuid) || std::memcmp(uuid, head + 12, 16) != 0)
+    return "saved by another build of the game (states only load in the build that made them)";
+  return {};
+}
+
 int LoadSavepointAtLaunch() {
   const std::string path = REXCVAR_GET(load_savepoint);
   if (path.empty()) return 0;

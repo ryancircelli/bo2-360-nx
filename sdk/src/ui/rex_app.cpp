@@ -54,6 +54,15 @@
 #include <rex/ui/graphics_provider.h>
 #include <rex/ui/keybinds.h>
 #include <rex/version.h>
+#include <rex/system/xsocket.h>
+#include <rex/instance_env.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+#endif
+#include <map>
 
 #if REX_PLATFORM_SWITCH
 #include <cstdio>
@@ -751,6 +760,7 @@ void ReXApp::SetupGuide() {
           "Close the game. Unsaved progress is lost."),
   };
   guide::RegisterPage(std::move(leave));
+  SetupSaveStates();
 }
 
 namespace {
@@ -846,6 +856,244 @@ std::atomic<bool> g_glitch_stop{false};  // OnDestroy: stop waiting for the GPU 
 constexpr size_t kGlitchReportsKept = 5;  // each holds a screenshot and a trace (tens of MB)
 
 }  // namespace
+
+// ---- Guide > Game > Save States ------------------------------------------------------------------------------
+namespace {
+
+struct SaveSlot {
+  const char* id;
+  const char* name;
+};
+constexpr SaveSlot kSaveSlots[] = {{"quick", "Quick Slot"}, {"1", "Slot 1"}, {"2", "Slot 2"},
+                                   {"3", "Slot 3"},          {"4", "Slot 4"}};
+constexpr SaveSlot kUndoSlot = {"undo", "Undo Last Load"};
+
+std::mutex g_state_mutex;
+std::string g_state_status;  // last save/load outcome, shown on the page
+std::atomic<bool> g_state_busy{false};
+// state.sp path -> {mtime, CheckSavepointFile result}: the check reads the file, so it runs once per new file.
+std::map<std::string, std::pair<int64_t, std::string>> g_state_checks;
+
+void SetStateStatus(std::string text) {
+  REXLOG_INFO("[save states] {}", text);
+  std::lock_guard<std::mutex> l(g_state_mutex);
+  g_state_status = std::move(text);
+}
+
+// Why the page is greyed out, or empty when save states can be used.
+std::string SaveStatesBlocked() {
+  if (rex::InstanceIndex() >= 0)
+    return "Not available while several copies of the game play together on this Mac: loading one copy would leave "
+           "the others at a different moment.";
+  const int64_t peer = rex::system::system_link::AnyPeerAgeMs();
+  if (peer >= 0 && peer < 30000)
+    return "Not available during a System Link game: the other consoles would not go back with you.";
+  return {};
+}
+
+// shortcut: nearest-neighbour downscale; fine for a guide thumbnail.
+rex::ui::RawImage Thumbnail(const rex::ui::RawImage& img, uint32_t width) {
+  rex::ui::RawImage t;
+  t.width = std::min(width, img.width);
+  t.height = std::max<uint32_t>(1, uint32_t(uint64_t(img.height) * t.width / img.width));
+  t.stride = size_t(t.width) * 4;
+  t.data.resize(t.stride * t.height);
+  for (uint32_t y = 0; y < t.height; y++)
+    for (uint32_t x = 0; x < t.width; x++)
+      std::memcpy(&t.data[y * t.stride + x * 4],
+                  &img.data[size_t(y) * img.height / t.height * img.stride + size_t(x) * img.width / t.width * 4], 4);
+  return t;
+}
+
+// Replaces this process with a fresh start of the same app that loads `file` (the save point fresh-launch path).
+// Returns only on failure.
+std::string RelaunchFrom(const std::string& file) {
+#if defined(__APPLE__)
+  char exe[PATH_MAX];
+  uint32_t size = sizeof(exe);
+  if (_NSGetExecutablePath(exe, &size) != 0) return "cannot find the game's executable";
+  const int argc = *_NSGetArgc();
+  char** argv = *_NSGetArgv();
+  std::vector<std::string> args;
+  for (int i = 0; i < argc; i++) {
+    const std::string a = argv[i];
+    if (i > 0 && a.rfind("--load_savepoint", 0) == 0) {
+      if (a == "--load_savepoint") i++;  // value in the next argument
+      continue;
+    }
+    args.push_back(a);
+  }
+  args.push_back("--load_savepoint=" + file);
+  std::vector<char*> cargs;
+  for (auto& a : args) cargs.push_back(a.data());
+  cargs.push_back(nullptr);
+  ::unsetenv("REX_LOAD_SAVEPOINT");
+  // Sockets, the log and any lock go with this image: the new one binds the same ports and opens its own files.
+  for (int fd = 3, n = int(::getdtablesize()); fd < n; fd++) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+  REXLOG_INFO("[save states] relaunching to load {}", file);
+  rex::FlushLogging();
+  ::execv(exe, cargs.data());
+  return fmt::format("relaunch failed: {}", std::strerror(errno));
+#else
+  (void)file;
+  return "save states need macOS";
+#endif
+}
+
+std::string SlotTime(const std::filesystem::path& sp) {
+  std::error_code ec;
+  const auto ft = std::filesystem::last_write_time(sp, ec);
+  if (ec) return {};
+  const auto st = std::chrono::clock_cast<std::chrono::system_clock>(ft);
+  const std::time_t t = std::chrono::system_clock::to_time_t(st);
+  char buf[64];
+  std::strftime(buf, sizeof(buf), "%a %d %b %H:%M:%S", std::localtime(&t));
+  return buf;
+}
+
+}  // namespace
+
+void ReXApp::SetupSaveStates() {
+  namespace guide = rex::ui::guide;
+  const std::filesystem::path root = std::filesystem::absolute(user_data_root_) / "save-states";
+  auto sp_of = [root](const SaveSlot& s) { return root / s.id / "state.sp"; };
+
+  // Saves the running game into slot `s`: thumbnail first (the guest's own frame, without the Guide), then the save
+  // point at the next command-processor safe point (written to a temporary file, then renamed over the old one).
+  auto save_to = [this, root](const SaveSlot& s) -> std::string {
+    const auto dir = root / s.id;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    auto* gfx = runtime_ ? runtime_->graphics_system() : nullptr;
+    rex::ui::Presenter* presenter = gfx ? gfx->presenter() : nullptr;
+    rex::ui::RawImage img;
+    const bool shot = presenter && presenter->CaptureGuestOutput(img) && img.width && img.height;
+    const std::string reply = rex::system::ControlInProcessSavepoint("file " + (dir / "state.sp").string(), 30000);
+    if (reply.rfind("ok", 0) != 0) return reply;
+    if (shot) WritePng(dir / "thumb.png", Thumbnail(img, 320));
+    else std::filesystem::remove(dir / "thumb.png", ec);
+    return {};
+  };
+
+  auto start = [this](std::function<void()> job) {
+    if (g_state_busy.exchange(true)) return;
+    if (save_state_thread_.joinable()) save_state_thread_.join();
+    save_state_thread_ = std::thread([job = std::move(job)] {
+      job();
+      g_state_busy = false;
+    });
+  };
+
+  auto check = [](const std::filesystem::path& sp) -> std::string {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(sp, ec);
+    if (ec) return "empty";
+    auto& c = g_state_checks[sp.string()];
+    if (c.first != t.time_since_epoch().count()) {
+      c = {t.time_since_epoch().count(), rex::system::CheckSavepointFile(sp.string())};
+    }
+    return c.second;
+  };
+
+  guide::Page page;
+  page.id = "rex.game.save_states";
+  page.title = "Save States";
+  page.blade = std::string(guide::kBladeGame);
+  page.order = 50;
+  page.description = "Save the whole running game to a slot and come back to that moment later, even after quitting.";
+  page.build = [=, this]() {
+    std::vector<guide::Item> items;
+    const std::string blocked = SaveStatesBlocked();
+    const bool busy = g_state_busy.load();
+    std::string status;
+    {
+      std::lock_guard<std::mutex> l(g_state_mutex);
+      status = g_state_status;
+    }
+    auto when = [&](const SaveSlot& s) {
+      const std::string t = SlotTime(sp_of(s));
+      if (t.empty()) return std::string("Empty");
+      std::error_code ec;
+      return fmt::format("{} ({} MB)", t, std::filesystem::file_size(sp_of(s), ec) >> 20);
+    };
+    auto describe = [&](std::string text) {
+      if (!blocked.empty()) return blocked;
+      if (!status.empty()) text += "\n\nLast: " + status;
+      return text;
+    };
+    for (const auto& s : kSaveSlots) {
+      items.push_back(
+          guide::Action(
+              s.name,
+              [=, this] {
+                start([=] {
+                  SetStateStatus(fmt::format("saving to {}...", s.name));
+                  const std::string err = save_to(s);
+                  SetStateStatus(err.empty() ? fmt::format("saved to {}", s.name)
+                                             : fmt::format("save to {} failed: {}", s.name, err));
+                });
+              },
+              describe("Save the game as it is now into this slot (replaces what the slot holds)."))
+              .InGroup("Save State")
+              .EnabledWhen([=] { return blocked.empty() && !busy; }));
+      items.back().text = [=] { return when(s); };
+      items.back().image = (root / s.id / "thumb.png").string();
+    }
+    std::vector<SaveSlot> loads(std::begin(kSaveSlots), std::end(kSaveSlots));
+    loads.push_back(kUndoSlot);
+    for (const auto& s : loads) {
+      const bool undo = std::string_view(s.id) == kUndoSlot.id;
+      const std::string why = check(sp_of(s));
+      std::string text = undo ? "The game as it was just before the last load. Loading it does not replace it."
+                              : "Go back to this moment. The game as it is now is kept in Undo Last Load first. "
+                                "The game restarts into the saved moment; the game's own save files on disk are "
+                                "not changed by the load.";
+      if (!why.empty() && why != "empty") text = "Cannot load: " + why + ".";
+      items.push_back(
+          guide::Action(
+              s.name,
+              [=, this] {
+                start([=] {
+                  const auto sp = sp_of(s);
+                  if (const std::string bad = rex::system::CheckSavepointFile(sp.string()); !bad.empty()) {
+                    SetStateStatus(fmt::format("{} not loaded: {}", s.name, bad));
+                    return;
+                  }
+                  if (!undo) {
+                    SetStateStatus("keeping the current game in Undo Last Load...");
+                    if (const std::string err = save_to(kUndoSlot); !err.empty()) {
+                      SetStateStatus(fmt::format("nothing loaded: could not keep an undo state ({})", err));
+                      return;
+                    }
+                  }
+                  SetStateStatus(fmt::format("loading {}...", s.name));
+                  SetStateStatus(fmt::format("load of {} failed: {}", s.name, RelaunchFrom(sp.string())));
+                });
+              },
+              describe(text))
+              .InGroup("Load State")
+              .EnabledWhen([=] { return blocked.empty() && !busy && why.empty(); }));
+      items.back().text = [=] { return when(s); };
+      items.back().image = (root / s.id / "thumb.png").string();
+    }
+    for (const auto& s : loads) {
+      items.push_back(guide::Action(
+                          s.name,
+                          [=] {
+                            std::error_code ec;
+                            std::filesystem::remove_all(root / s.id, ec);
+                            g_state_checks.erase(sp_of(s).string());
+                            SetStateStatus(fmt::format("deleted {}", s.name));
+                          },
+                          describe("Delete this slot's saved state from disk."))
+                          .InGroup("Delete State")
+                          .EnabledWhen([=] { return !busy && std::filesystem::exists(sp_of(s)); }));
+      items.back().text = [=] { return when(s); };
+    }
+    return items;
+  };
+  guide::RegisterPage(std::move(page));
+}
 
 void ReXApp::ReportGlitch() {
   if (g_glitch_busy.exchange(true)) return;
@@ -1272,6 +1520,7 @@ void ReXApp::OnDestroy() {
   if (glitch_thread_.joinable()) {
     glitch_thread_.join();
   }
+  if (save_state_thread_.joinable()) save_state_thread_.join();
   // Retire the input drivers while the window they listen to still exists. A title that quits by
   // itself (XamLoaderLaunchTitle / TerminateTitle) never sends OnClosing, so the mouse-and-keyboard
   // driver would otherwise detach from the freed window inside runtime_.reset() and fault forever.

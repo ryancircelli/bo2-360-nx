@@ -63,6 +63,8 @@ void SetGraphicsFileHook(IGraphicsSystem* graphics, GraphicsFileHook hook);
 std::string WriteSavepointFile(const std::string& path, int frame);
 // Fresh process, after the module is loaded and before its thread runs. Logs "[savepoint] restored ...".
 bool LoadSavepointFile(const std::string& path);
+// Empty when `path` would load in this build; else why not (missing, older file version, another build).
+std::string CheckSavepointFile(const std::string& path);
 // --load_savepoint at launch: 0 not requested, 1 loaded, -1 failed.
 int LoadSavepointAtLaunch();
 // Called on each guest thread as it starts: records its executable thread-local block for file save points.

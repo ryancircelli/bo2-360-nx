@@ -223,6 +223,8 @@ void TraceReceive(uint32_t ip, uint16_t guest_port, int bytes);
 // this console's title sockets: its address (host byte order) and how long ago, in milliseconds. A console that
 // joined a game hears its host this way all through the match. false when none has.
 bool LastPeer(uint16_t guest_port, uint32_t* ip, int64_t* age_ms);
+// Milliseconds since any other console (or another copy on this Mac) last sent to a title port; -1 when none has.
+int64_t AnyPeerAgeMs();
 // A small UDP socket of the runtime's own, beside the title's sockets, for the port's own messages between consoles:
 // bound to port on every address, non-blocking, allowed to broadcast. -1 when it cannot be made; *bound is false when
 // the socket works but the port was taken (it then sends from a port the system picks).
