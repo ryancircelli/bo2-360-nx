@@ -1212,6 +1212,10 @@ def g_install(a):
             build = install_guard.fingerprint(new)
             miss = install_guard.missing_gates(game, build, manifest, install_guard.gate_records(RUNS))
             notes.append(f'build {build}')
+            waived = [g for g in miss if g in a.waive_gate]   # manager-approved: the gate's detector is broken, evidence checked by hand
+            miss = [g for g in miss if g not in a.waive_gate]
+            if waived:
+                notes.append(f'WAIVED gate(s) {" ".join(waived)}')
             if miss:
                 fails.append(f'no PASS record for build {build} of gate(s): {" ".join(miss)} (run them on this exact app first)')
     except (OSError, plistlib.InvalidFileException) as e:
@@ -1310,6 +1314,7 @@ def main():
     p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed bo2: deterministic bench instead of fps pairs'), p.add_argument('--no-control-cache', action='store_true')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
     p.add_argument('--allow-loss', action='append', default=[], dest='allow_loss', help='install: loss ids (from the diff) that are intended, comma-separated or repeated'), p.add_argument('--dest'), p.add_argument('--restore-dir', dest='restore_dir'), p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--waive-gate', action='append', default=[], dest='waive_gate', help='install: manifest gate to skip (broken detector, evidence viewed by hand; manager approval)')
     argv = sys.argv[1:]
     inner = '--inner' in argv
     if inner:
