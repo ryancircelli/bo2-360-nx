@@ -203,6 +203,7 @@ void SyncHeapAccess(memory::BaseHeap* heap) {
 // The band is copied into the new thread's stack with its pointers moved (stack, guest arena, ctx, game
 // image); a blocked thread restarts at the `bl` into its import, so the wait is issued again. The oldest
 // band frame returns into rex_sp_landing, which ends the thread as XThread::Execute would.
+extern "C" [[noreturn]] void rex_sp_landing();
 struct ThreadRec {
   uint32_t handle = 0, blocked = 0;
   arm_thread_state64_t gp{};
@@ -359,7 +360,10 @@ bool StillWaiting(XThread* t, const arm_thread_state64_t& gp) {
 // fiber: a suspended fiber's saved registers (t and ctx null); it resumes as if its SwitchToFiber returned.
 std::string AnalyzeThread(XThread* t, const arm_thread_state64_t& gp, const arm_neon_state64_t& neon, void* ctx,
                           std::pair<uint64_t, uint64_t> exe, ThreadRec& rec, bool fiber = false) {
-  auto in_exe = [&](uint64_t pc) { return pc >= exe.first && pc < exe.second; };
+  // A thread restored by an earlier load returns into rex_sp_landing (frame record fp 0): it stands in for
+  // XThread::Execute, and unwinding past it faults.
+  const uint64_t landing = reinterpret_cast<uint64_t>(&rex_sp_landing);
+  auto in_exe = [&](uint64_t pc) { return pc != landing && pc >= exe.first && pc < exe.second; };
   // Recompiled game code is extern "C"; C++ in the executable (a game's native hooks) is host code like the SDK.
   auto game = [&](uint64_t pc) { return in_exe(pc) && Sym(pc).rfind("_Z", 0) != 0; };
   struct Frame {
@@ -390,6 +394,7 @@ std::string AnalyzeThread(XThread* t, const arm_thread_state64_t& gp, const arm_
       unw_word_t pc = 0, sp = 0, fp = 0;
       unw_get_reg(&c, UNW_REG_IP, &pc), unw_get_reg(&c, UNW_REG_SP, &sp), unw_get_reg(&c, UNW_ARM64_FP, &fp);
       f.push_back({pc, sp, fp});
+      if (pc == landing) break;
       if (i0 < 0 && game(pc) && f.size() > 1) {  // the innermost game frame of a thread inside a call
         i0 = int(f.size()) - 1;
         for (int r = 19; r <= 28; ++r) {
@@ -462,7 +467,8 @@ std::string AnalyzeThread(XThread* t, const arm_thread_state64_t& gp, const arm_
   }
   size_t i1 = size_t(i0);
   while (i1 + 1 < f.size() && in_exe(f[i1 + 1].pc)) ++i1;
-  if (i1 + 1 >= f.size() || (!fiber && Sym(f[i1 + 1].pc - 1).find("XThread7Execute") == std::string::npos))
+  if (i1 + 1 >= f.size() || (!fiber && f[i1 + 1].pc != landing &&
+                                Sym(f[i1 + 1].pc - 1).find("XThread7Execute") == std::string::npos))
     return "game frames not entered from XThread::Execute (" + Sym(f[std::min(i1 + 1, f.size() - 1)].pc - 1) + ")";
   for (size_t i = size_t(i0); i <= i1; ++i)
     if (!game(f[i].pc)) return "host code between game frames (" + Sym(f[i].pc) + ")";
