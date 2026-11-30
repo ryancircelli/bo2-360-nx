@@ -18,7 +18,7 @@ TEST_CASE("no instance: plain offset", "[instance_ports]") {
 
 TEST_CASE("instances never collide and round-trip", "[instance_ports]") {
   for (int i = 0; i < kMaxInstances; ++i) {
-    for (uint16_t g : {uint16_t(1), uint16_t(88), uint16_t(1000), uint16_t(1001), uint16_t(1023), kSystemLinkPort, kUnrealSystemLinkPort}) {
+    for (uint16_t g : {uint16_t(1), uint16_t(88), uint16_t(1000), uint16_t(1001), uint16_t(1023), kSystemLinkPort, kUnrealSystemLinkPort, kUnrealGamePort}) {
       const uint16_t h = Host(g, i, 30000, 1024);
       int who = -1;
       CHECK(Guest(h, true, 30000, 1024, &who) == g);
