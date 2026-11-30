@@ -300,7 +300,7 @@ uint16_t HostPort(uint16_t guest_port) { return HostPortFor(guest_port, rex::Ins
 namespace {
 // The first packets of each kind on a moved port (net_system_link_trace).
 void Trace(const char* what, uint32_t ip, uint16_t guest_port, int bytes, int error) {
-  if (!REXCVAR_GET(net_system_link_trace) || !guest_port || guest_port >= 1024) return;
+  if (!REXCVAR_GET(net_system_link_trace) || !instance_ports::Moved(guest_port)) return;
   static std::atomic<int> sent{0}, received{0};
   auto& count = what[0] == 's' ? sent : received;
   if (count.fetch_add(1, std::memory_order_relaxed) >= 200) return;
@@ -1174,6 +1174,14 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
     // TODO: WSAGetLastError()
     return X_STATUS_UNSUCCESSFUL;
   }
+
+#if !defined(_WIN32)
+  // Winsock SO_REUSEADDR lets a second UDP socket share the port (Gears binds its System Link port twice); BSD and
+  // Linux need SO_REUSEPORT on both sockets for that.
+  if (level == 0xFFFF && optname == 0x0004 && optlen >= 4) {
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, (char*)optval_ptr, optlen);
+  }
+#endif
 
   // SO_BROADCAST
   if (level == 0xFFFF && optname == 0x0020) {
