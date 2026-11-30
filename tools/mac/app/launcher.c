@@ -362,10 +362,30 @@ int main(int argc, char **argv) {
         if (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur < want) { rl.rlim_cur = want; if (setrlimit(RLIMIT_NOFILE, &rl)) { rl.rlim_cur = 10240; setrlimit(RLIMIT_NOFILE, &rl); } }
     }
     signal(SIGTERM, forward); signal(SIGINT, forward); signal(SIGHUP, forward);
-    int err = posix_spawn(&g_child, ex, NULL, NULL, g_argv, environ);
-    if (err) { char m[PATH_MAX]; snprintf(m, sizeof m, "cannot start %s: %s", ex, strerror(err)); alert(g_title, m); return 1; }
+    // Guide > Save States > Load: the game writes the state file's path here and exits 75; start a fresh game
+    // that loads it. A fresh process, because an exec from a game that has run a while can die with signal 4.
+    char relaunch[PATH_MAX]; snprintf(relaunch, sizeof relaunch, "%s/.relaunch-%d", support, (int)getpid());
+    setenv("SAVE_STATE_RELAUNCH_FILE", relaunch, 1);
     int st = 0;
-    while (waitpid(g_child, &st, 0) < 0) if (errno != EINTR) break;
+    for (;;) {
+        unlink(relaunch);
+        int err = posix_spawn(&g_child, ex, NULL, NULL, g_argv, environ);
+        if (err) { char m[PATH_MAX]; snprintf(m, sizeof m, "cannot start %s: %s", ex, strerror(err)); alert(g_title, m); return 1; }
+        while (waitpid(g_child, &st, 0) < 0) if (errno != EINTR) break;
+        char sp[PATH_MAX] = "";
+        FILE *f = WIFEXITED(st) && WEXITSTATUS(st) == 75 ? fopen(relaunch, "r") : NULL;
+        if (!f) break;
+        if (!fgets(sp, sizeof sp, f)) sp[0] = 0;
+        fclose(f);
+        sp[strcspn(sp, "\n")] = 0;
+        if (!sp[0]) break;
+        for (int i = 1; i < g_argc; i++)
+            if (!strncmp(g_argv[i], "--load_savepoint=", 17)) { free(g_argv[i]); memmove(&g_argv[i], &g_argv[i + 1], (g_argc - i) * sizeof *g_argv); g_argc--; i--; }
+        char arg[PATH_MAX + 32]; snprintf(arg, sizeof arg, "--load_savepoint=%s", sp);
+        push(arg);
+        g_argv[g_argc] = NULL;
+    }
+    unlink(relaunch);
     if (WIFSIGNALED(st)) {
         char m[300]; snprintf(m, sizeof m, "The game stopped with signal %d. The log is in %s.", WTERMSIG(st), logs);
         fprintf(stderr, "%s: %s\n", g_exe, m);

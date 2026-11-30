@@ -931,10 +931,19 @@ std::string RelaunchFrom(const std::string& file) {
   ::unsetenv("REX_LOAD_SAVEPOINT");
   // Sockets, the log and any lock go with this image: the new one binds the same ports and opens its own files.
   for (int fd = 3, n = int(::getdtablesize()); fd < n; fd++) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-  // execv keeps this thread's signal mask: a blocked SIGILL would kill a CPU-feature probe in the new image
-  // before it logs (suspected for the BO2 relaunch that died with signal 4). Handlers reset at exec anyway;
-  // resetting them here would kill a guest thread faulting in the meantime.
-  sigset_t none;
+  // The app launcher (tools/mac/app/launcher.c) starts a fresh process instead: an exec from a game that has run
+  // a while can die with signal 4 before the new image logs (BO2, also the game's own relaunch).
+  if (const char* rf = std::getenv("SAVE_STATE_RELAUNCH_FILE")) {
+    if (FILE* f = std::fopen(rf, "w")) {
+      const bool ok = std::fprintf(f, "%s\n", file.c_str()) > 0;
+      if (std::fclose(f) == 0 && ok) {
+        REXLOG_INFO("[save states] restarting through the launcher to load {}", file);
+        rex::FlushLogging();
+        ::_exit(75);
+      }
+    }
+  }
+  sigset_t none;  // execv keeps this thread's signal mask
   sigemptyset(&none);
   ::pthread_sigmask(SIG_SETMASK, &none, nullptr);
   std::string line;
