@@ -60,7 +60,7 @@ GAMES = {
     'gears': dict(app='Gears of War.app', drive='gears-play', scene_s=180, settle_s=60, seed='gears-360'),
     # save_log: `save` counts --at from this log line (boot time varies with machine load; a save on a loading screen is useless)
     'bo2':   dict(app='BO2 Zombies.app',                  drive='town4', scene_s=140, settle_s=60, seed=None,
-                  save_log='[cheats] guest memory in a match', save_after_s=30),
+                  save_log="[preset] the game's client is in a match", save_after_s=30),
     'nfsmw': dict(app='Need for Speed Most Wanted.app',   drive='nfsmw-drive', scene_s=200, settle_s=75, seed='nfsmw-360', load_pads='pad1 = 0-3600:rt'),
     'fh1':   dict(app='Forza Horizon.app',                drive='fh1-drive', scene_s=150, settle_s=75, seed='fh1-360', load_pads='pad1 = 0-3600:rt'),
     'nfshp': dict(app='Need for Speed Hot Pursuit.app',   drive='nfshp-drive', scene_s=480, settle_s=75, seed='nfshp-360'),
