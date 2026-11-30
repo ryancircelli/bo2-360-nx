@@ -500,6 +500,47 @@ Clock::time_point g_capture_time;
 
 std::function<void()> g_capture_parked_hook;
 
+// The file-save analysis runs while every game thread is parked. A parked thread can hold a lock it
+// needs (BO2 Town: the 9th try hung for good and froze the game). After 3 s print where the analysis
+// waits, then let the parked threads run so it can finish; that save then fails and can be retried.
+// g_hook_state: 0 running, 1 finished, 2 released by the watchdog.
+std::atomic<int> g_hook_state{0};
+void StartParkedHookWatchdog(std::vector<mach_port_t> ports) {
+  struct Args { mach_port_t target; std::vector<mach_port_t> ports; };
+  auto* args = new Args{mach_thread_self(), std::move(ports)};
+  pthread_t watcher;
+  pthread_create(&watcher, nullptr, [](void* a) -> void* {
+    std::unique_ptr<Args> args(static_cast<Args*>(a));
+    for (int i = 0; i < 30 && g_hook_state.load() == 0; ++i) usleep(100000);
+    int expected = 0;
+    if (!g_hook_state.compare_exchange_strong(expected, 2)) return nullptr;
+    thread_suspend(args->target);
+    arm_thread_state64_t gp{};
+    mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    thread_get_state(args->target, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&gp), &n);
+    thread_resume(args->target);
+    char line[256];
+    write(2, line, snprintf(line, sizeof line, "[savepoint-s3] SAVE ANALYSIS STUCK 3 s with threads parked; releasing them. frames:\n"));
+    uint64_t pcs[32]; int k = 0;
+    pcs[k++] = arm_thread_state64_get_pc(gp);
+    pcs[k++] = arm_thread_state64_get_lr(gp);
+    for (uint64_t fp = arm_thread_state64_get_fp(gp); k < 32 && fp && (fp & 7) == 0;) {
+      uint64_t next = reinterpret_cast<uint64_t*>(fp)[0];
+      pcs[k++] = reinterpret_cast<uint64_t*>(fp)[1];
+      if (next <= fp) break;
+      fp = next;
+    }
+    for (int i = 0; i < k; ++i) {
+      Dl_info di{};
+      const char* name = (dladdr(reinterpret_cast<void*>(pcs[i] & 0x0000FFFFFFFFFFFFull), &di) && di.dli_sname) ? di.dli_sname : "?";
+      write(2, line, snprintf(line, sizeof line, "  %d %.200s\n", i, name));
+    }
+    for (mach_port_t p : args->ports) thread_resume(p);
+    return nullptr;
+  }, args);
+  pthread_detach(watcher);
+}
+
 SavepointStats CaptureInProcessSavepoint() {
   std::set_terminate(SavepointTerminate);
   ::signal(SIGABRT, SavepointAbortSignal);
@@ -623,12 +664,26 @@ SavepointStats CaptureInProcessSavepoint() {
       defer_free::g_active.store(true);
     }
   }
-  if (g_capture_parked_hook) g_capture_parked_hook();  // fresh-load file save: threads still parked
+  bool released = false;
+  if (g_capture_parked_hook) {  // file save: threads still parked
+    std::vector<mach_port_t> ports;
+    for (auto& t : parked) ports.push_back(MachPort(t.get()));
+    g_hook_state.store(0);
+    StartParkedHookWatchdog(std::move(ports));
+    g_capture_parked_hook();
+    int expected = 0;
+    released = !g_hook_state.compare_exchange_strong(expected, 1);
+  }
   auto t2 = Clock::now();
   // Bisect switch REX_SAVEPOINT_HOLD=guest|host: keep guest threads (or host XHostThreads) suspended
   // from capture to rewind, so only the other side can change state in between.
   const char* hold = std::getenv("REX_SAVEPOINT_HOLD");
   g_held.clear();
+  if (released) {  // the watchdog already resumed them; the analysis saw threads moving
+    g_snap.valid = false;
+    st.error = "a parked game thread held a lock the save needed; try again";
+    return st;
+  }
   for (auto& t : parked) {
     bool held = hold && ((std::strcmp(hold, "guest") == 0 && t->is_guest_thread()) ||
                          (std::strcmp(hold, "host") == 0 && !t->is_guest_thread()));
