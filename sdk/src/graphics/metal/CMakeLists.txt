@@ -250,6 +250,9 @@ target_link_libraries(rexgpu-metal PRIVATE
     "-framework QuartzCore"
     "-framework MetalKit"
     "-framework MetalFX"
+    "-framework VideoToolbox"
+    "-framework CoreVideo"
+    "-framework CoreMedia"
     "-framework ImageIO"
     "-framework CoreGraphics"
 )
