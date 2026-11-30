@@ -129,8 +129,6 @@ void RegisterGuidePage() {
       guide::CvarToggle("nfsmw_stream_end_fix", "Race Load Fix",
                         "Keeps a race from hanging on its loading screen when the audio stream runs late. If it was "
                         "off when the game started, turning it on takes effect after a restart."),
-      guide::CvarChoice("metal_resolve_readback_max_bytes", {"16384", "0"}, {"On", "Off"}, "Auto Exposure",
-                        "Lets the game measure scene brightness. Off makes the picture blow out white."),
       guide::CvarToggle("input_remember_slots", "Remember Controllers",
                         "A controller that drops out gets its player back when it comes back on."),
   };

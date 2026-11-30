@@ -2071,6 +2071,12 @@ bool MetalCommandProcessor::SetupContext() {
     REXLOG_ERROR("Failed to initialize shared memory");
     return false;
   }
+  if (REXCVAR_GET(metal_resolve_read_watch)) {
+    memory_->SetPhysicalReadWatchCallback(ServeReadWatchThunk, this);
+    read_watch_active_ = true;
+    REXLOG_INFO("[read-watch] on: resolve output is copied to guest RAM on "
+                "first CPU access");
+  }
 
   // Initialize primitive processor (index/primitive conversion like D3D12).
   primitive_processor_ = std::make_unique<MetalPrimitiveProcessor>(
@@ -2448,6 +2454,11 @@ void MetalCommandProcessor::WaitForPendingCompletionHandlers() {
 }
 
 void MetalCommandProcessor::ShutdownContext() {
+  if (read_watch_active_.exchange(false)) {
+    auto lock = rex::thread::global_critical_region::AcquireDirect();
+    ReadWatchRetireLocked(0, UINT32_MAX, 0, false);
+    memory_->SetPhysicalReadWatchCallback(nullptr, nullptr);
+  }
   if (!FlushPreparedDrawQueue(PreparedDrawFlushReason::kManual)) {
     REXLOG_ERROR("Metal ShutdownContext: failed to flush prepared draw queue");
   }
@@ -10374,6 +10385,8 @@ bool MetalCommandProcessor::DispatchDraw(
       }
       shared_memory_->RangeWrittenByGpu(
           memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
+      BumpReadWatch(memexport_range.base_address_dwords << 2,
+                    memexport_range.size_bytes);
       // [texture-precommit] record the write even when no stage is known
       // (no pending entry is made then): a texture load of these pages must
       // stay behind this draw in the current command buffer.
@@ -10597,6 +10610,44 @@ bool MetalCommandProcessor::IssueCopy() {
         static_cast<const uint8_t*>(buffer->contents()) + written_address;
     std::memcpy(destination, source, written_length);
     NoteMorphReadback(source, written_address, written_length, false);
+  } else if (written_length && read_watch_active_) {
+    // The watch replaces metal_resolve_readback_max_bytes (old per-game
+    // settings files still carry it).
+    MTL::Buffer* scaled = nullptr;
+    bool watch = true;
+    if (texture_cache_->IsDrawResolutionScaled() && !resolve_plan.native) {
+      // shortcut: scaled resolves over 1 MB stay unwatched (each costs a GPU
+      // downscale and a 1x buffer per resolve); raise if a game reads one.
+      watch = written_length <= (1u << 20);
+      if (watch) {
+        scaled = device_->newBuffer(written_length,
+                                    MTL::ResourceStorageModeShared);
+        const FormatInfo* format_info =
+            FormatInfo::Get(uint32_t(copy_info.copy_dest_format));
+        bool encoded = false;
+        if (scaled &&
+            !MorphReadbackScaled(written_address, written_length,
+                                 format_info ? format_info->bits_per_pixel : 32,
+                                 nullptr, scaled, &encoded)) {
+          scaled->release();
+          return false;
+        }
+        if (!encoded) {
+          if (scaled) scaled->release();
+          scaled = nullptr;
+          watch = false;
+        }
+      }
+    }
+    if (written_length >= (64u << 10)) {
+      static uint32_t logged = 0;
+      if (logged < 32) {
+        ++logged;
+        REXLOG_INFO("[read-watch] arm 0x{:08X}+{} scaled={} watched={}",
+                    written_address, written_length, scaled != nullptr, watch);
+      }
+    }
+    if (watch) ArmReadWatch(written_address, written_length, scaled);
   } else if (written_length &&
              written_length <= uint32_t(std::max(
                                    0, REXCVAR_GET(metal_resolve_readback_max_bytes)))) {
@@ -10620,8 +10671,10 @@ bool MetalCommandProcessor::IssueCopy() {
         return false;
       }
     } else {
+      // A resolve rewrites every word, so the memexport word merge would mix
+      // pixels into memory the game has since reused: all or nothing.
       shared_memory_->NoteMemexportReadback(written_address, written_length,
-                                            submission_current_);
+                                            submission_current_, false);
     }
   }
 
@@ -10658,6 +10711,195 @@ bool MetalCommandProcessor::WaitForMorphReadbackSubmission(
   return true;
 }
 
+void MetalCommandProcessor::ArmReadWatch(uint32_t start, uint32_t length,
+                                         MTL::Buffer* scaled) {
+  start &= SharedMemory::kBufferSize - 1;
+  const uint32_t end = uint32_t(
+      std::min<uint64_t>(uint64_t(start) + length, SharedMemory::kBufferSize));
+  const uint64_t submission = submission_current_;
+  auto lock = rex::thread::global_critical_region::AcquireDirect();
+  if (!read_watch_active_) {
+    if (scaled) scaled->release();
+    return;
+  }
+  bool found = false;
+  for (ReadWatchRange& r : read_watch_ranges_) {
+    if (r.end <= start || r.start >= end) continue;
+    // Never copy an older range while this newer write is in flight.
+    // shortcut: an older scaled range that only partly overlaps keeps its own
+    // downscaled bytes and may copy over the newer ones; split ranges if a game
+    // resolves into partly overlapping scaled targets.
+    r.submission = submission;
+    if (r.start == start && r.end == end) {
+      found = true;
+      if (r.scaled) r.scaled->release();
+      r.scaled = scaled;
+    }
+  }
+  if (!found) {
+    // shortcut: past 4096 live ranges new resolves go unwatched (the CPU sees
+    // stale bytes, as with the watch off); raise if a game logs this.
+    if (read_watch_ranges_.size() >= 4096) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        REXLOG_WARN("[read-watch] 4096 ranges watched; new resolves unwatched");
+      }
+      if (scaled) scaled->release();
+      return;
+    }
+    read_watch_ranges_.push_back({start, end, submission, scaled});
+  }
+  memory_->WatchPhysicalReads(start, end - start, true);
+}
+
+void MetalCommandProcessor::BumpReadWatch(uint32_t start, uint32_t length) {
+  if (!read_watch_active_) return;
+  start &= SharedMemory::kBufferSize - 1;
+  const uint64_t end = uint64_t(start) + length;
+  auto lock = rex::thread::global_critical_region::AcquireDirect();
+  for (ReadWatchRange& r : read_watch_ranges_) {
+    if (r.end > start && r.start < end) r.submission = submission_current_;
+  }
+}
+
+void MetalCommandProcessor::ReadWatchRetireLocked(uint32_t start, uint32_t end,
+                                                  uint64_t completed,
+                                                  bool copy) {
+  auto* buffer = shared_memory_ ? shared_memory_->GetBuffer() : nullptr;
+  const uint8_t* gpu =
+      buffer ? static_cast<const uint8_t*>(buffer->contents()) : nullptr;
+  uint8_t* guest = static_cast<uint8_t*>(memory_->TranslatePhysical(0));
+  // Pairs with the release in the command buffer completion handler.
+  std::atomic_thread_fence(std::memory_order_acquire);
+  std::vector<ReadWatchRange> retired;
+  for (size_t i = 0; i < read_watch_ranges_.size();) {
+    const ReadWatchRange r = read_watch_ranges_[i];
+    if (r.end <= start || r.start >= end ||
+        (copy && r.submission > completed)) {
+      ++i;
+      continue;
+    }
+    if (copy && guest && (r.scaled || gpu)) {
+      // The resolve uploaded its whole extent first and the guest could not
+      // write it since (no-access), so a plain copy is exact.
+      std::memcpy(guest + r.start,
+                  r.scaled ? static_cast<const uint8_t*>(r.scaled->contents())
+                           : gpu + r.start,
+                  r.end - r.start);
+      read_watch_copied_bytes_ += r.end - r.start;
+    }
+    if (r.scaled) r.scaled->release();
+    retired.push_back(r);
+    read_watch_ranges_[i] = read_watch_ranges_.back();
+    read_watch_ranges_.pop_back();
+  }
+  // Unwatch the 4 KB pages of the request and of retired ranges that no
+  // remaining range still needs.
+  if (end != UINT32_MAX) retired.push_back({start, end, 0, nullptr});
+  for (const ReadWatchRange& r : retired) {
+    uint32_t run = UINT32_MAX;
+    const uint32_t last = std::min<uint32_t>(r.end, SharedMemory::kBufferSize);
+    for (uint32_t page = r.start & ~0xFFFu; page <= last; page += 0x1000) {
+      bool needed = page >= last;  // closes the last run
+      for (size_t k = 0; !needed && k < read_watch_ranges_.size(); ++k) {
+        needed = read_watch_ranges_[k].end > page &&
+                 read_watch_ranges_[k].start < page + 0x1000;
+      }
+      if (!needed && run == UINT32_MAX) run = page;
+      if (needed && run != UINT32_MAX) {
+        memory_->WatchPhysicalReads(run, page - run, false);
+        run = UINT32_MAX;
+      }
+    }
+  }
+}
+
+void MetalCommandProcessor::ServeReadWatch(uint32_t start, uint32_t length) {
+  const uint32_t end = start + length;
+  uint64_t need = 0;
+  {
+    auto lock = rex::thread::global_critical_region::AcquireDirect();
+    for (const ReadWatchRange& r : read_watch_ranges_) {
+      if (r.end > start && r.start < end) need = std::max(need, r.submission);
+    }
+  }
+  const bool on_cp = system::XThread::IsInThread(worker_thread_.get());
+  if (on_cp) {
+    // The command processor cannot wait for its own open submission: copy
+    // what has landed, hand in-flight ranges to the copy-after-completion
+    // path, and unwatch (not a timeout).
+    auto lock = rex::thread::global_critical_region::AcquireDirect();
+    const uint64_t completed = GetCompletedSubmission();
+    ReadWatchRetireLocked(start, end, completed, true);
+    for (const ReadWatchRange& r : read_watch_ranges_) {
+      // shortcut: an in-flight scaled range touched by the CP keeps stale
+      // guest bytes; route it through MorphReadbackScaled if a game shows it.
+      if (r.end > start && r.start < end && !r.scaled) {
+        shared_memory_->NoteMemexportReadback(r.start, r.end - r.start,
+                                              r.submission, false);
+      }
+    }
+    ReadWatchRetireLocked(start, end, 0, false);
+    ++read_watch_serves_;
+    return;
+  }
+  bool waited_ok = true;
+  if (need > GetCompletedSubmission()) {
+    ++read_watch_waits_;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(completion_mutex_);
+    waited_ok = completion_cond_.wait_for(
+        lock, std::chrono::milliseconds(500), [&] {
+          return completed_command_buffers_.load(std::memory_order_acquire) >=
+                 need;
+        });
+    read_watch_wait_us_ += uint64_t(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - t0)
+            .count());
+  }
+  auto lock = rex::thread::global_critical_region::AcquireDirect();
+  const uint64_t completed = GetCompletedSubmission();
+  if (!waited_ok && completed < need) {
+    // Bounded: leave the stale bytes (old behaviour). Three misses turn the
+    // watch off for the session.
+    const uint32_t timeouts = ++read_watch_timeouts_;
+    REXLOG_WARN("[read-watch] wait for submission {} timed out (completed {}) "
+                "at 0x{:08X}{}",
+                need, completed, start,
+                timeouts >= 3 ? "; read watch off" : "");
+    ReadWatchRetireLocked(start, end, 0, false);
+    if (timeouts >= 3 && read_watch_active_.exchange(false)) {
+      ReadWatchRetireLocked(0, UINT32_MAX, completed, true);
+      ReadWatchRetireLocked(0, UINT32_MAX, 0, false);
+    }
+    return;
+  }
+  ReadWatchRetireLocked(start, end, completed, true);
+  const uint64_t n = ++read_watch_serves_;
+  if (n <= 16 || !(n % 1000)) {
+    REXLOG_INFO("[read-watch] serve#{} 0x{:08X}+{} waits={} wait_us={} "
+                "copied_bytes={} live_ranges={}",
+                n, start, length, read_watch_waits_.load(),
+                read_watch_wait_us_.load(), read_watch_copied_bytes_.load(),
+                read_watch_ranges_.size());
+  }
+}
+
+void MetalCommandProcessor::SyncGpuOutputToGuest(bool discard) {
+  if (!read_watch_active_) return;
+  if (!discard) {
+    EndRenderEncoder(RenderEncoderEndReason::kResolveNeedsBoundary);
+    FlushCommandBufferAndWait(5000000000ULL, "read-watch savepoint");
+  }
+  auto lock = rex::thread::global_critical_region::AcquireDirect();
+  if (!discard) {
+    ReadWatchRetireLocked(0, UINT32_MAX, GetCompletedSubmission(), true);
+  }
+  ReadWatchRetireLocked(0, UINT32_MAX, 0, false);
+}
+
 void MetalCommandProcessor::NoteMorphReadback(const uint8_t* data,
                                               uint32_t written_address,
                                               uint32_t written_length,
@@ -10690,7 +10932,9 @@ void MetalCommandProcessor::NoteMorphReadback(const uint8_t* data,
 bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
                                                 uint32_t written_length,
                                                 uint32_t bits_per_pixel,
-                                                const char* diag_dump_path) {
+                                                const char* diag_dump_path,
+                                                MTL::Buffer* encode_into,
+                                                bool* encoded) {
   // Scaled resolve layout (texture_address.xesli): each 1x 32x32 tile becomes
   // scale_x * scale_y group-packed tiles at address * scale_x * scale_y.
   // resolve_downscale (XeniOS, also used by its D3D12/Vulkan readback paths)
@@ -10747,8 +10991,8 @@ bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
   if (!morph_downscale_pipeline_) {
     return true;
   }
-  if (!morph_downscale_buffer_ ||
-      morph_downscale_buffer_->length() < written_length) {
+  if (!encode_into && (!morph_downscale_buffer_ ||
+      morph_downscale_buffer_->length() < written_length)) {
     if (morph_downscale_buffer_) morph_downscale_buffer_->release();
     morph_downscale_buffer_ = device_->newBuffer(
         std::max<size_t>(written_length, size_t(1) << 20),
@@ -10803,10 +11047,15 @@ bool MetalCommandProcessor::MorphReadbackScaled(uint32_t written_address,
   encoder->setComputePipelineState(morph_downscale_pipeline_);
   encoder->setBytes(&constants, sizeof(constants), 0);
   encoder->setBuffer(source, source_offset, 1);
-  encoder->setBuffer(morph_downscale_buffer_, 0, 2);
+  encoder->setBuffer(encode_into ? encode_into : morph_downscale_buffer_, 0, 2);
   encoder->dispatchThreadgroups(MTL::Size::Make(tile_count, 1, 1),
                                 MTL::Size::Make(128, 1, 1));
   encoder->endEncoding();
+  if (encode_into) {
+    // [read-watch] the guest copy happens on its first access.
+    if (encoded) *encoded = true;
+    return true;
+  }
 
   if (!WaitForMorphReadbackSubmission(written_address, written_length)) {
     return false;
@@ -11412,7 +11661,8 @@ void MetalCommandProcessor::ProcessCompletedSubmissions() {
     shared_memory_->VerifyCompletedUploads(completed);
   }
   if (shared_memory_ && (MetalSharedMemory::MemexportReadbackEnabled() ||
-                         REXCVAR_GET(metal_resolve_readback_max_bytes) > 0)) {
+                         REXCVAR_GET(metal_resolve_readback_max_bytes) > 0 ||
+                         read_watch_active_)) {
     shared_memory_->ApplyCompletedMemexportReadbacks(completed);
   }
   PruneCompletedSharedMemoryWrites(completed);

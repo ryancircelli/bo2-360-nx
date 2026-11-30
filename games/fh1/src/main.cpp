@@ -34,8 +34,6 @@ void RegisterGuidePage() {
                         "Keeps the speed blur off the car and the parts of the scene it should not touch."),
       guide::CvarToggle("gpu_allow_invalid_fetch_constants", "Draw All Geometry",
                         "Draws objects the game marks oddly instead of dropping them. Off leaves holes in the world."),
-      guide::CvarChoice("metal_resolve_readback_max_bytes", {"65536", "0"}, {"On", "Off"}, "Auto Exposure",
-                        "Lets the game measure scene brightness. Off washes the picture out and makes it pulse."),
       guide::CvarToggle("input_remember_slots", "Remember Controllers",
                         "A controller that drops out gets its player back when it comes back on."),
       guide::Info(
