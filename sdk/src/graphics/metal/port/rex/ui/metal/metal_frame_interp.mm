@@ -27,16 +27,17 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
-#if __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
-#import <MetalFX/MetalFX.h>
+#if __has_include(<VideoToolbox/VTFrameProcessor_LowLatencyFrameInterpolation.h>)
+#import <CoreVideo/CoreVideo.h>
+#import <VideoToolbox/VideoToolbox.h>
 #define FI_AVAILABLE 1
 #else
 #define FI_AVAILABLE 0
 #endif
 
 REXCVAR_DEFINE_BOOL(frame_generation, false, "GPU",
-                    "Frame generation: show a generated frame between each two real ones (MetalFX frame "
-                    "interpolation, macOS 26+). Holds one real frame back; HUDs can smear on fast motion");
+                    "Frame generation: show a generated frame between each two real ones (VideoToolbox low-latency "
+                    "frame interpolation, macOS 26+). Holds one real frame back; HUDs can smear on fast motion");
 
 extern "C" int fable2_frame_interp_enable(int op);
 
@@ -50,11 +51,15 @@ std::atomic<bool> g_reset_schedule{false};  // set on each enable: the present t
 // ---------------------------------------------------------------- interpolation (UI thread)
 
 #if FI_AVAILABLE
-id g_fi = nil;  // id<MTLFXFrameInterpolator> (macOS 26)
+id g_fi = nil;  // VTFrameProcessor (macOS 26), low-latency frame interpolation session
 #endif
-id<MTLTexture> g_color[2] = {nil, nil};  // indexed by guest frame id % 2
+id<MTLTexture> g_color[2] = {nil, nil};  // indexed by guest frame id % 2 (RGB copies, for the dev dump)
 uint64_t g_color_frame[2] = {};
-id<MTLTexture> g_out = nil, g_zero_motion = nil, g_flat_depth = nil;
+id<MTLTexture> g_out = nil;
+// VideoToolbox only takes 420v: ring [0..1] and the output [2], each a pixel buffer + Y and CbCr plane textures.
+CVPixelBufferRef g_yuv[3] = {};
+id<MTLTexture> g_yuv_tex[3][2] = {};
+id<MTLComputePipelineState> g_to_yuv = nil, g_from_yuv = nil;
 uint32_t g_fi_w = 0, g_fi_h = 0;
 double g_last_ready = 0, g_interval_ema = 0;
 
@@ -86,7 +91,7 @@ void MaybeLogStats() {
     return std::sqrt(std::max(0.0, q / k - m * m)) * 1000.0;
   };
   REXLOG_INFO(
-      "[frame-interp] real {} generated {} dropped {} | real interval {:.2f} ms | gpu mean {:.3f} ms max {:.3f} ms | "
+      "[frame-interp] real {} generated {} dropped {} | real interval {:.2f} ms | commit->done mean {:.3f} ms max {:.3f} ms | "
       "gap before generated {:.2f}+-{:.2f} ms, before real {:.2f}+-{:.2f} ms | ready->on screen {:.2f} ms mean "
       "{:.2f} max | nextDrawable {:.2f} ms mean {:.2f} max | lead {:.2f} ms slips {} late {} pull-ins {}",
       g_stat_frames, g_stat_generated, g_dropped.exchange(0), g_interval_ema * 1000.0, n ? sum / 1000.0 / n : 0.0,
@@ -439,68 +444,148 @@ void PresentThread() {
 }
 
 #if FI_AVAILABLE
-// Creates the interpolator and its textures for a w x h guest output; false (and frame generation off) on failure.
+// RGB <-> 420v (BT.709 video range); chroma is the 2x2 average on the way in and bilinear on the way out.
+const char* const kYuvShaders = R"(
+#include <metal_stdlib>
+using namespace metal;
+constant float3 kY = float3(0.2126, 0.7152, 0.0722);
+kernel void to_yuv(texture2d<float, access::read> rgb [[texture(0)]], texture2d<float, access::write> y [[texture(1)]],
+                   texture2d<float, access::write> uv [[texture(2)]], uint2 g [[thread_position_in_grid]]) {
+  if (g.x >= uv.get_width() || g.y >= uv.get_height()) return;
+  const uint2 last = uint2(rgb.get_width() - 1, rgb.get_height() - 1);
+  float3 sum = 0;
+  for (uint i = 0; i < 4; ++i) {
+    const uint2 p = min(g * 2 + uint2(i & 1, i >> 1), last);
+    const float3 c = rgb.read(p).rgb;
+    y.write(float4(16.0 / 255.0 + dot(c, kY) * (219.0 / 255.0)), p);
+    sum += c;
+  }
+  const float3 c = sum * 0.25;
+  const float l = dot(c, kY);
+  uv.write(float4(0.5 + (c.b - l) / 1.8556 * (224.0 / 255.0), 0.5 + (c.r - l) / 1.5748 * (224.0 / 255.0), 0, 0), g);
+}
+kernel void from_yuv(texture2d<float, access::read> y [[texture(0)]], texture2d<float, access::sample> uv [[texture(1)]],
+                     texture2d<float, access::write> rgb [[texture(2)]], uint2 g [[thread_position_in_grid]]) {
+  if (g.x >= rgb.get_width() || g.y >= rgb.get_height()) return;
+  constexpr sampler s(filter::linear, address::clamp_to_edge);
+  const float l = (y.read(g).r - 16.0 / 255.0) * (255.0 / 219.0);
+  const float2 c = (uv.sample(s, (float2(g) + 0.5) / float2(rgb.get_width(), rgb.get_height())).rg - 0.5) * (255.0 / 224.0);
+  const float r = l + 1.5748 * c.y, b = l + 1.8556 * c.x;
+  rgb.write(float4(saturate(float3(r, (l - 0.2126 * r - 0.0722 * b) / 0.7152, b)), 1.0), g);
+}
+)";
+
 API_AVAILABLE(macos(26.0))
-bool EnsureInterpolator(id<MTLDevice> device, MTLPixelFormat format, uint32_t w, uint32_t h) {
-  if (g_fi && g_fi_w == w && g_fi_h == h) return true;
+void ReleaseInterpolator() {
+  if (g_fi) [(VTFrameProcessor*)g_fi endSession];
   [g_fi release];
   g_fi = nil;
   for (auto& t : g_color) {
     [t release];
     t = nil;
   }
-  for (id<MTLTexture>* t : {&g_out, &g_zero_motion, &g_flat_depth}) {
-    [*t release];
-    *t = nil;
+  [g_out release];
+  g_out = nil;
+  for (int i = 0; i < 3; ++i) {
+    for (auto& t : g_yuv_tex[i]) {
+      [t release];
+      t = nil;
+    }
+    if (g_yuv[i]) CVPixelBufferRelease(g_yuv[i]);
+    g_yuv[i] = nullptr;
   }
   g_color_frame[0] = g_color_frame[1] = 0;
-  MTLFXFrameInterpolatorDescriptor* desc = [MTLFXFrameInterpolatorDescriptor new];
-  desc.colorTextureFormat = format;
-  desc.outputTextureFormat = format;
-  desc.depthTextureFormat = MTLPixelFormatR32Float;
-  desc.motionTextureFormat = MTLPixelFormatRG16Float;
-  desc.inputWidth = w;
-  desc.inputHeight = h;
-  desc.outputWidth = w;
-  desc.outputHeight = h;
-  id<MTLFXFrameInterpolator> fi = [desc newFrameInterpolatorWithDevice:device];
-  [desc release];
-  if (!fi) {
-    REXLOG_WARN("[frame-interp] MTLFXFrameInterpolator {}x{} creation failed; frame generation off", w, h);
+  g_fi_w = g_fi_h = 0;
+}
+
+// Creates the interpolation session and its buffers for a w x h guest output; false (and frame generation off) on
+// failure.
+API_AVAILABLE(macos(26.0))
+bool EnsureInterpolator(id<MTLDevice> device, MTLPixelFormat format, uint32_t w, uint32_t h) {
+  if (g_fi && g_fi_w == w && g_fi_h == h) return true;
+  ReleaseInterpolator();
+  if (!g_to_yuv) {
+    NSError* err = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:@(kYuvShaders) options:nil error:&err];
+    id<MTLFunction> f0 = [lib newFunctionWithName:@"to_yuv"], f1 = [lib newFunctionWithName:@"from_yuv"];
+    g_to_yuv = f0 ? [device newComputePipelineStateWithFunction:f0 error:&err] : nil;
+    g_from_yuv = f1 ? [device newComputePipelineStateWithFunction:f1 error:&err] : nil;
+    [f0 release];
+    [f1 release];
+    [lib release];
+    if (!g_to_yuv || !g_from_yuv) {
+      REXLOG_WARN("[frame-interp] YUV shaders failed: {}; frame generation off",
+                  err ? err.localizedDescription.UTF8String : "?");
+      return false;
+    }
+  }
+  VTLowLatencyFrameInterpolationConfiguration* cfg =
+      [[VTLowLatencyFrameInterpolationConfiguration alloc] initWithFrameWidth:w
+                                                                 frameHeight:h
+                                                  numberOfInterpolatedFrames:1];
+  VTFrameProcessor* fp = [VTFrameProcessor new];
+  NSError* err = nil;
+  if (!cfg || ![fp startSessionWithConfiguration:cfg error:&err]) {
+    REXLOG_WARN("[frame-interp] VideoToolbox interpolation {}x{} failed: {}; frame generation off", w, h,
+                err ? err.localizedDescription.UTF8String : "no configuration");
+    [cfg release];
+    [fp release];
     return false;
   }
-  g_fi = fi;
+  g_fi = fp;
   g_fi_w = w;
   g_fi_h = h;
+  bool ok = true;
+  for (int i = 0; i < 3; ++i) {
+    NSMutableDictionary* attrs = [(i < 2 ? cfg.sourcePixelBufferAttributes : cfg.destinationPixelBufferAttributes)
+                                     mutableCopy];
+    attrs[(id)kCVPixelBufferMetalCompatibilityKey] = @YES;
+    ok = ok && CVPixelBufferCreate(nullptr, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                   (CFDictionaryRef)attrs, &g_yuv[i]) == kCVReturnSuccess;
+    [attrs release];
+    if (!ok) break;
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(g_yuv[i]);
+    for (int plane = 0; plane < 2; ++plane) {
+      MTLTextureDescriptor* d = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:plane ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm
+                                       width:CVPixelBufferGetWidthOfPlane(g_yuv[i], plane)
+                                      height:CVPixelBufferGetHeightOfPlane(g_yuv[i], plane)
+                                   mipmapped:NO];
+      d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+      d.storageMode = MTLStorageModeShared;
+      g_yuv_tex[i][plane] = surface ? [device newTextureWithDescriptor:d iosurface:surface plane:plane] : nil;
+      ok = ok && g_yuv_tex[i][plane];
+    }
+  }
+  [cfg release];
   MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                 width:w
                                                                                height:h
                                                                             mipmapped:NO];
   td.storageMode = MTLStorageModePrivate;
-  td.usage = fi.colorTextureUsage | MTLTextureUsageShaderRead;
+  td.usage = MTLTextureUsageShaderRead;
   for (auto& t : g_color) t = [device newTextureWithDescriptor:td];
-  td.usage = fi.outputTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+  td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
   g_out = [device newTextureWithDescriptor:td];
-  // Colour-only inputs: zero motion and a flat depth (MetalFX estimates the motion from the two colour frames).
-  MTLTextureDescriptor* zd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
-                                                                                width:w
-                                                                               height:h
-                                                                            mipmapped:NO];
-  zd.storageMode = MTLStorageModeShared;
-  zd.usage = MTLTextureUsageShaderRead;
-  g_zero_motion = [device newTextureWithDescriptor:zd];
-  std::vector<uint8_t> zeros(size_t(w) * h * 4, 0);
-  [g_zero_motion replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:zeros.data() bytesPerRow:w * 4];
-  zd.pixelFormat = MTLPixelFormatR32Float;
-  g_flat_depth = [device newTextureWithDescriptor:zd];
-  std::vector<float> flat(size_t(w) * h, 0.01f);  // reversed z: a plane about 10 units away
-  [g_flat_depth replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:flat.data() bytesPerRow:w * 4];
-  if (!g_color[0] || !g_color[1] || !g_out || !g_zero_motion || !g_flat_depth) {
-    REXLOG_WARN("[frame-interp] texture allocation failed; frame generation off");
+  if (!ok || !g_color[0] || !g_color[1] || !g_out) {
+    REXLOG_WARN("[frame-interp] buffer allocation failed; frame generation off");
+    ReleaseInterpolator();
     return false;
   }
-  REXLOG_INFO("[frame-interp] MTLFXFrameInterpolator {}x{} format {} created (colour inputs)", w, h, uint32_t(format));
+  REXLOG_INFO("[frame-interp] VideoToolbox low-latency interpolation {}x{} format {} created", w, h,
+              uint32_t(format));
   return true;
+}
+
+void Dispatch(id<MTLCommandBuffer> cb, id<MTLComputePipelineState> pso, id<MTLTexture> t0, id<MTLTexture> t1,
+              id<MTLTexture> t2, id<MTLTexture> grid) {
+  id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+  [enc setComputePipelineState:pso];
+  [enc setTexture:t0 atIndex:0];
+  [enc setTexture:t1 atIndex:1];
+  [enc setTexture:t2 atIndex:2];
+  [enc dispatchThreads:MTLSizeMake(grid.width, grid.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+  [enc endEncoding];
 }
 #endif
 
@@ -591,7 +676,6 @@ void* Process(void* device_v, void* queue_v, void* color_v, uint64_t frame_id, v
       g_on.store(false, std::memory_order_relaxed);
       return nullptr;
     }
-    id<MTLFXFrameInterpolator> fi = (id<MTLFXFrameInterpolator>)g_fi;
     const int cur = int(frame_id % 2), prev = int((frame_id + 1) % 2);
     const bool consecutive = frame_id > 1 && g_color_frame[prev] == frame_id - 1;
     id<MTLCommandBuffer> cb = [queue commandBuffer];
@@ -601,31 +685,36 @@ void* Process(void* device_v, void* queue_v, void* color_v, uint64_t frame_id, v
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:color toTexture:g_color[cur]];
     [blit endEncoding];
+    Dispatch(cb, g_to_yuv, color, g_yuv_tex[cur][0], g_yuv_tex[cur][1], g_yuv_tex[cur][1]);
     const bool generate = consecutive && g_interval_ema > 0;
     if (generate) {
-      fi.colorTexture = g_color[cur];
-      fi.prevColorTexture = g_color[prev];
-      fi.depthTexture = g_flat_depth;
-      fi.motionTexture = g_zero_motion;
-      fi.outputTexture = g_out;
-      fi.motionVectorScaleX = 1.0f;
-      fi.motionVectorScaleY = 1.0f;
-      fi.deltaTime = float(g_interval_ema);
-      fi.nearPlane = 0.1f;
-      fi.farPlane = 5000.0f;
-      fi.fieldOfView = 60.0f;
-      fi.aspectRatio = float(w) / float(h);
-      fi.jitterOffsetX = 0.0f;
-      fi.jitterOffsetY = 0.0f;
-      fi.depthReversed = YES;
-      fi.shouldResetHistory = NO;
-      fi.uiTexture = nil;
-      [fi encodeToCommandBuffer:cb];
+      // Phase 0.5 of the real interval: VideoToolbox estimates the motion between the two frames (optical flow).
+      VTFrameProcessorFrame* src = [[VTFrameProcessorFrame alloc] initWithBuffer:g_yuv[cur]
+                                                           presentationTimeStamp:CMTimeMake(int64_t(frame_id) * 2, 120)];
+      VTFrameProcessorFrame* pre =
+          [[VTFrameProcessorFrame alloc] initWithBuffer:g_yuv[prev]
+                                  presentationTimeStamp:CMTimeMake(int64_t(frame_id) * 2 - 2, 120)];
+      VTFrameProcessorFrame* dst =
+          [[VTFrameProcessorFrame alloc] initWithBuffer:g_yuv[2]
+                                  presentationTimeStamp:CMTimeMake(int64_t(frame_id) * 2 - 1, 120)];
+      VTLowLatencyFrameInterpolationParameters* params =
+          [[VTLowLatencyFrameInterpolationParameters alloc] initWithSourceFrame:src
+                                                                  previousFrame:pre
+                                                             interpolationPhase:@[ @0.5f ]
+                                                              destinationFrames:@[ dst ]];
+      [(VTFrameProcessor*)g_fi processWithCommandBuffer:cb parameters:params];
+      [params release];
+      [src release];
+      [pre release];
+      [dst release];
+      Dispatch(cb, g_from_yuv, g_yuv_tex[2][0], g_yuv_tex[2][1], g_out, g_out);
       ++g_stat_generated;
     }
     DumpFrames(device, cb, generate, g_color[prev], g_out, g_color[cur], frame_id);
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-      const double s = done.GPUStartTime, e = done.GPUEndTime;
+    // Commit -> completion wall time: VideoToolbox's own work does not show in this buffer's GPU times.
+    const double committed = CACurrentMediaTime();
+    [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+      const double s = committed, e = CACurrentMediaTime();
       if (s > 0 && e >= s) {
         const uint64_t us = uint64_t((e - s) * 1e6);
         g_gpu_us_sum += us;
@@ -763,12 +852,7 @@ extern "C" __attribute__((visibility("default"), used)) int fable2_frame_interp_
   }
 #if FI_AVAILABLE
   if (@available(macOS 26.0, *)) {
-    static const bool supported = [] {
-      id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-      const bool ok = device && [MTLFXFrameInterpolatorDescriptor supportsDevice:device];
-      [device release];
-      return ok;
-    }();
+    static const bool supported = VTLowLatencyFrameInterpolationConfiguration.supported;
     if (!supported) return -2;
     if (op == 1 && !g_on.load(std::memory_order_relaxed)) {
       g_reset_schedule.store(true);
