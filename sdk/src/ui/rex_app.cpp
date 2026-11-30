@@ -1016,15 +1016,17 @@ void ReXApp::SetupSaveStates() {
       std::error_code ec;
       return fmt::format("{} ({} MB)", t, std::filesystem::file_size(sp_of(s), ec) >> 20);
     };
-    auto describe = [&](std::string text) {
+    // The Guide shows no group headings, so each row says what it does and the pane shows the slot.
+    auto describe = [&](const SaveSlot& s, std::string text) {
       if (!blocked.empty()) return blocked;
+      text = "Slot: " + when(s) + "\n\n" + text;
       if (!status.empty()) text += "\n\nLast: " + status;
       return text;
     };
     for (const auto& s : kSaveSlots) {
       items.push_back(
           guide::Action(
-              s.name,
+              std::string("Save to ") + s.name,
               [=, this] {
                 start([=] {
                   SetStateStatus(fmt::format("saving to {}...", s.name));
@@ -1033,10 +1035,9 @@ void ReXApp::SetupSaveStates() {
                                              : fmt::format("save to {} failed: {}", s.name, err));
                 });
               },
-              describe("Save the game as it is now into this slot (replaces what the slot holds)."))
+              describe(s, "Save the game as it is now into this slot (replaces what the slot holds)."))
               .InGroup("Save State")
               .EnabledWhen([=] { return blocked.empty() && !busy; }));
-      items.back().text = [=] { return when(s); };
       items.back().image = (root / s.id / "thumb.png").string();
     }
     std::vector<SaveSlot> loads(std::begin(kSaveSlots), std::end(kSaveSlots));
@@ -1051,7 +1052,7 @@ void ReXApp::SetupSaveStates() {
       if (!why.empty() && why != "empty") text = "Cannot load: " + why + ".";
       items.push_back(
           guide::Action(
-              s.name,
+              std::string(std::string_view(s.id) == kUndoSlot.id ? "" : "Load ") + s.name,
               [=, this] {
                 start([=] {
                   const auto sp = sp_of(s);
@@ -1070,25 +1071,23 @@ void ReXApp::SetupSaveStates() {
                   SetStateStatus(fmt::format("load of {} failed: {}", s.name, RelaunchFrom(sp.string())));
                 });
               },
-              describe(text))
+              describe(s, text))
               .InGroup("Load State")
               .EnabledWhen([=] { return blocked.empty() && !busy && why.empty(); }));
-      items.back().text = [=] { return when(s); };
       items.back().image = (root / s.id / "thumb.png").string();
     }
     for (const auto& s : loads) {
       items.push_back(guide::Action(
-                          s.name,
+                          std::string("Delete ") + s.name,
                           [=] {
                             std::error_code ec;
                             std::filesystem::remove_all(root / s.id, ec);
                             g_state_checks.erase(sp_of(s).string());
                             SetStateStatus(fmt::format("deleted {}", s.name));
                           },
-                          describe("Delete this slot's saved state from disk."))
+                          describe(s, "Delete this slot's saved state from disk."))
                           .InGroup("Delete State")
                           .EnabledWhen([=] { return !busy && std::filesystem::exists(sp_of(s)); }));
-      items.back().text = [=] { return when(s); };
     }
     return items;
   };
