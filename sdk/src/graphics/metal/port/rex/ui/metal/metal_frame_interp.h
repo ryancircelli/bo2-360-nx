@@ -1,8 +1,8 @@
 // metal_frame_interp.h - frame generation: MetalFX frame interpolation, 30 rendered -> 60 shown
 // (docs/macos-metal.md "Frame generation"; launcher Settings > Display "Frame generation").
 //
-// Off unless the game turns it on (fable2_frame_interp_enable from src/core/fable2_frame_gen.h: at startup with
-// FABLE2_FRAME_INTERP=1, and live with F10, at the 30 FPS cap). Needs macOS 26 and
+// Off unless the cvar frame_generation (Guide > System > Display, live) or a game (fable2_frame_interp_enable, e.g.
+// Fable II at its 30 FPS cap) turns it on. Needs macOS 26 and
 // MTLFXFrameInterpolatorDescriptor supportsDevice.
 // Colour only: MetalFX gets the previous and the current guest output, zero motion and a flat depth, and estimates
 // the motion itself. No game data and no guest-side hooks.
