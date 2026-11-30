@@ -346,7 +346,8 @@ bool StillWaiting(XThread* t, const arm_thread_state64_t& gp) {
   if (leaf == "__semwait_signal" || leaf == "mach_wait_until" || leaf == "swtch_pri") return true;
   // Condition waits, and socket waits of networked games (kevent64/select/poll): still blocked if the thread is.
   // e.g. __psynch_mutexwait after a cond wake is in transit.
-  if (leaf != "__psynch_cvwait" && leaf != "kevent64" && leaf != "kevent" && leaf != "__select" && leaf != "poll")
+  // __ulock_wait2: rex::thread waits on Apple (os_sync_wait_on_address); the object's state stays under its mutex.
+  if (leaf != "__psynch_cvwait" && leaf != "__ulock_wait2" && leaf != "__ulock_wait" && leaf != "kevent64" && leaf != "kevent" && leaf != "__select" && leaf != "poll")
     return false;
   thread_basic_info_data_t info{};
   mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
