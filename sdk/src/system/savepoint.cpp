@@ -503,6 +503,7 @@ std::function<void()> g_capture_parked_hook;
 SavepointStats CaptureInProcessSavepoint() {
   std::set_terminate(SavepointTerminate);
   ::signal(SIGABRT, SavepointAbortSignal);
+  ::signal(SIGTRAP, SavepointAbortSignal);  // libplatform client-crash traps (brk) after a rewind: print the stack too
   SavepointStats st;
   auto* ks = kernel_state();
   auto* mem = ks->memory();
