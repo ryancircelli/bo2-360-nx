@@ -595,6 +595,9 @@ void ReXApp::SetupGuide() {
       guide::Cvar("resolution", "Window Resolution"),
       guide::Cvar("internal_resolution", "Internal Resolution"),
       guide::Cvar("fps_limit", "Frame Limit"),
+      guide::CvarToggle("frame_generation", "Frame Generation",
+                        "Show a generated frame between each two real ones: smoother motion, one frame more input "
+                        "delay. Fast motion can smear the HUD."),
       guide::Cvar("bo2zm_show_fps", "Frame Counter"),
       guide::Cvar("show_fps", "Frame Counter"),
   };

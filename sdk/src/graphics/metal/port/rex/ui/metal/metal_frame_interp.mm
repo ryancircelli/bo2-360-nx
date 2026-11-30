@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -20,6 +21,7 @@
 
 #include "rex/graphics/metal/metal_frame_log.h"
 #include "rex/graphics/metal/metal_vsync_lock.h"
+#include "rex/cvar.h"
 #include "rex/logging.h"
 
 #import <Foundation/Foundation.h>
@@ -31,6 +33,12 @@
 #else
 #define FI_AVAILABLE 0
 #endif
+
+REXCVAR_DEFINE_BOOL(frame_generation, false, "GPU",
+                    "Frame generation: show a generated frame between each two real ones (MetalFX frame "
+                    "interpolation, macOS 26+). Holds one real frame back; HUDs can smear on fast motion");
+
+extern "C" int fable2_frame_interp_enable(int op);
 
 namespace rex::ui::metal::frame_interp {
 
@@ -496,9 +504,70 @@ bool EnsureInterpolator(id<MTLDevice> device, MTLPixelFormat format, uint32_t w,
 }
 #endif
 
+// Dev: REX_METAL_FRAME_INTERP_DUMP=<dir> writes raw frames (<dir>/f<id>-{prev,gen,cur}-<w>x<h>-fmt<n>.raw) for
+// REX_METAL_FRAME_INTERP_DUMP_COUNT (default 24) generated frames after REX_METAL_FRAME_INTERP_DUMP_SKIP (default
+// 600) new guest frames, to judge the generated frames against the real ones around them.
+void DumpFrames(id<MTLDevice> device, id<MTLCommandBuffer> cb, bool generated, id<MTLTexture> prev,
+                id<MTLTexture> gen, id<MTLTexture> cur, uint64_t frame_id) {
+  static const char* dir = MetalDebugEnv("FRAME_INTERP_DUMP");  // getenv-ok: once
+  static int skip = [] {
+    const char* e = MetalDebugEnv("FRAME_INTERP_DUMP_SKIP");  // getenv-ok: once
+    return e ? std::atoi(e) : 600;
+  }();
+  static int left = [] {
+    const char* e = MetalDebugEnv("FRAME_INTERP_DUMP_COUNT");  // getenv-ok: once
+    return e ? std::atoi(e) : 24;
+  }();
+  if (!dir || !*dir || left <= 0) return;
+  if (skip > 0) {
+    --skip;
+    return;
+  }
+  if (!generated) return;
+  --left;
+  const MTLPixelFormat f = cur.pixelFormat;
+  const NSUInteger bpp = (f == MTLPixelFormatRGBA16Float || f == MTLPixelFormatRGBA16Unorm) ? 8 : 4;
+  const NSUInteger w = cur.width, h = cur.height, row = w * bpp;
+  id<MTLTexture> tex[3] = {prev, gen, cur};
+  static const char* const names[3] = {"prev", "gen", "cur"};
+  id<MTLBuffer> bufs[3];
+  id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+  for (int i = 0; i < 3; ++i) {
+    bufs[i] = [device newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+    [blit copyFromTexture:tex[i] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1) toBuffer:bufs[i] destinationOffset:0 destinationBytesPerRow:row
+        destinationBytesPerImage:row * h];
+  }
+  [blit endEncoding];
+  std::string base = std::string(dir) + "/f" + std::to_string(frame_id);
+  const std::string tail = "-" + std::to_string(w) + "x" + std::to_string(h) + "-fmt" + std::to_string(uint32_t(f)) +
+                           ".raw";
+  id<MTLBuffer> b0 = bufs[0], b1 = bufs[1], b2 = bufs[2];
+  [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+    id<MTLBuffer> bs[3] = {b0, b1, b2};
+    for (int i = 0; i < 3; ++i) {
+      if (FILE* file = std::fopen((base + "-" + names[i] + tail).c_str(), "wb")) {
+        std::fwrite(bs[i].contents, 1, bs[i].length, file);
+        std::fclose(file);
+      }
+      [bs[i] release];
+    }
+  }];
+}
+
 }  // namespace
 
-bool Enabled() { return g_on.load(std::memory_order_relaxed); }
+bool Enabled() {
+  // The frame_generation cvar (Guide > System > Display, live) turns it on or off on each change.
+  static std::atomic<int> seen{-1};
+  const int want = REXCVAR_GET(frame_generation) ? 1 : 0;
+  if (seen.exchange(want, std::memory_order_relaxed) != want) {
+    const int r = fable2_frame_interp_enable(want);
+    if (want && r != 1) REXLOG_WARN("[frame-interp] frame_generation on, but unavailable ({})", r);
+    REXLOG_INFO("[frame-interp] frame_generation {}", want && r == 1 ? "on" : "off");
+  }
+  return g_on.load(std::memory_order_relaxed);
+}
 double Now() { return CACurrentMediaTime(); }
 
 void* Process(void* device_v, void* queue_v, void* color_v, uint64_t frame_id, void* wait_event_v,
@@ -554,6 +623,7 @@ void* Process(void* device_v, void* queue_v, void* color_v, uint64_t frame_id, v
       [fi encodeToCommandBuffer:cb];
       ++g_stat_generated;
     }
+    DumpFrames(device, cb, generate, g_color[prev], g_out, g_color[cur], frame_id);
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
       const double s = done.GPUStartTime, e = done.GPUEndTime;
       if (s > 0 && e >= s) {
