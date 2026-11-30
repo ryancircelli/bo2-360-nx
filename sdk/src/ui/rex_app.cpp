@@ -1311,6 +1311,9 @@ void ReXApp::LaunchModule() {
         app_context().QuitFromUIThread();
         return;
       }
+      // Guide > Save States saves with the Guide open, so the restored game saw XN_SYS_UI = 1 and waits for the 0
+      // the old process sent when the Guide closed: send it again (harmless for a state saved without the Guide).
+      runtime_->kernel_state()->BroadcastNotification(0x9, 0);
       // shortcut: stage 1 restores memory + GPU and shows the saved frame only; guest threads stay parked
       // until thread restore lands.
       (void)main_thread.release();
