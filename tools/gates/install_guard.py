@@ -77,6 +77,8 @@ def losses(new, old, manifest=None):
         return L
     of, od, opl = _files(old), _dirs(old), _plist(old)
     for rel in sorted(set(of) - set(nf)):
+        if os.path.isfile(os.path.join(new, 'Contents', rel)):   # still there, through a folder now a symlink (PlugIns/*.bundle)
+            continue
         kind = 'dylib' if rel.endswith('.dylib') or '.dylib' in rel else 'file'
         L.setdefault(f'file:{rel}', f'{kind} disappears')
     for d in sorted(od - nd):

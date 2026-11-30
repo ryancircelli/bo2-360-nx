@@ -33,6 +33,16 @@ class T(unittest.TestCase):
         n = app(self.r, 'n', {k: v for k, v in OLD.items() if k != 'MacOS/bo1_mp'})
         self.assertIn('file:MacOS/bo1_mp', ig.losses(n, self.old))
 
+    def test_folder_moved_into_bundle_behind_symlink_is_not_lost(self):
+        files = {k: v for k, v in OLD.items() if k != 'Resources/runtime/a'}
+        files['PlugIns/S.bundle/Contents/Resources/runtime/a'] = b'r'
+        n = app(self.r, 'n', files)
+        os.makedirs(os.path.join(n, 'Contents', 'Resources'), exist_ok=True)
+        os.symlink('../PlugIns/S.bundle/Contents/Resources/runtime', os.path.join(n, 'Contents', 'Resources', 'runtime'))
+        self.assertEqual(ig.losses(n, self.old), {})
+        os.remove(os.path.join(n, 'Contents', 'PlugIns', 'S.bundle', 'Contents', 'Resources', 'runtime', 'a'))
+        self.assertIn('file:Resources/runtime/a', ig.losses(n, self.old))
+
     def test_manifest_mode_binary_and_dylib_and_dir_icon_plist_id(self):
         n = app(self.r, 'n', {'MacOS/bo1': b'1'}, {'CFBundleIdentifier': 'other'})
         L = ig.losses(n, self.old, {'modes': {'multiplayer': 'bo1_mp'}, 'required_paths': ['Resources/data']})
