@@ -1205,6 +1205,7 @@ void ReXApp::ToggleGuide(int user, std::string_view blade) {
   }
   auto* input_sys = static_cast<rex::input::InputSystem*>(runtime_ ? runtime_->input_system() : nullptr);
   ui::GuideDialog::Hooks hooks;
+  hooks.images = immediate_drawer_.get();
   if (input_sys) {
     hooks.snapshot = [input_sys] { return input_sys->SnapshotDevices(); };
   }
