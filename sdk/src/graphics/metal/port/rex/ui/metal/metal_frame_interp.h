@@ -1,11 +1,12 @@
-// metal_frame_interp.h - frame generation: MetalFX frame interpolation, 30 rendered -> 60 shown
+// metal_frame_interp.h - frame generation: VideoToolbox low-latency frame interpolation, N rendered -> 2N shown
 // (docs/macos-metal.md "Frame generation"; launcher Settings > Display "Frame generation").
 //
 // Off unless the cvar frame_generation (Guide > System > Display, live) or a game (fable2_frame_interp_enable, e.g.
 // Fable II at its 30 FPS cap) turns it on. Needs macOS 26 and
-// MTLFXFrameInterpolatorDescriptor supportsDevice.
-// Colour only: MetalFX gets the previous and the current guest output, zero motion and a flat depth, and estimates
-// the motion itself. No game data and no guest-side hooks.
+// VTLowLatencyFrameInterpolationConfiguration.supported.
+// Colour only: the previous and current guest output go to 420v, VideoToolbox estimates the motion between them
+// (optical flow) and the middle frame comes back to RGB. (MetalFX's interpolator needs real motion vectors; given
+// zero motion it only cross-fades.) No game data and no guest-side hooks.
 //
 // UI thread (presenter), once per new guest frame:
 //   Process        copies the guest output into a 2-frame ring and interpolates (previous, current) into the
