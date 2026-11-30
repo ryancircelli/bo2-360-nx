@@ -944,7 +944,7 @@ std::string SlotTime(const std::filesystem::path& sp) {
   std::error_code ec;
   const auto ft = std::filesystem::last_write_time(sp, ec);
   if (ec) return {};
-  const auto st = std::chrono::clock_cast<std::chrono::system_clock>(ft);
+  const auto st = std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::system_clock::now() + (ft - std::filesystem::file_time_type::clock::now()));
   const std::time_t t = std::chrono::system_clock::to_time_t(st);
   char buf[64];
   std::strftime(buf, sizeof(buf), "%a %d %b %H:%M:%S", std::localtime(&t));
