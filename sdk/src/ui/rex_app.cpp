@@ -60,6 +60,7 @@
 #include <crt_externs.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include <map>
@@ -930,7 +931,15 @@ std::string RelaunchFrom(const std::string& file) {
   ::unsetenv("REX_LOAD_SAVEPOINT");
   // Sockets, the log and any lock go with this image: the new one binds the same ports and opens its own files.
   for (int fd = 3, n = int(::getdtablesize()); fd < n; fd++) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-  REXLOG_INFO("[save states] relaunching to load {}", file);
+  // execv keeps this thread's signal mask: a blocked SIGILL would kill a CPU-feature probe in the new image
+  // before it logs (suspected for the BO2 relaunch that died with signal 4). Handlers reset at exec anyway;
+  // resetting them here would kill a guest thread faulting in the meantime.
+  sigset_t none;
+  sigemptyset(&none);
+  ::pthread_sigmask(SIG_SETMASK, &none, nullptr);
+  std::string line;
+  for (auto& a : args) line += " " + a;
+  REXLOG_INFO("[save states] relaunching to load {}:{}", file, line);
   rex::FlushLogging();
   ::execv(exe, cargs.data());
   return fmt::format("relaunch failed: {}", std::strerror(errno));
