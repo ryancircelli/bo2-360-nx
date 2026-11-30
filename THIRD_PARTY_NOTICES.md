@@ -66,6 +66,8 @@ Changes hand-ported into `sdk/` after v0.10.0 from the upstream ReXGlue SDK (BSD
 | Xenia Canary `16e1eb8e2` (goldislead) | 64bpp clear values: RB_COLOR_CLEAR_LO is the low dword | `sdk/include/rex/graphics/util/draw.h`, `sdk/src/graphics/metal/port/rex/graphics/metal/metal_render_target_cache.cc`, `sdk/src/graphics/vulkan/render_target_cache.cpp`, `sdk/src/graphics/d3d12/render_target_cache.cpp`, `sdk/src/graphics/metal/patches/sdk-metal.patch` |
 | Xenia Canary `9e9d3cdd3` (goldislead, has207) | out-of-bounds vertex fetch words read as 0 (re-expressed in our MSL translator) | `sdk/src/graphics/metal/port/rex/graphics/metal/metal_msl_translator.cc` |
 
+| ReXGlue SDK PR 531 `44322407` (Drew Atz; open upstream) | Compared only: its single-object SignalAndWait / set-reset fixes were already here; the multi-object queued wait is our own, after the same idea | `sdk/src/core/threading_posix.cpp`, `sdk/tests/unit/core/thread_wait_test.cpp` |
+
 ## Libraries
 
 Libraries used by the SDK, the NRO and the code generator, fetched from the submodules of ReXGlue SDK v0.10.0

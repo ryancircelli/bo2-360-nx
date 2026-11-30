@@ -28,6 +28,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/thread_state.h>
 #include <rex/system/xmemory.h>
+#include <rex/thread.h>
 #include <rex/types.h>
 
 namespace rex::ppc {
@@ -400,6 +401,8 @@ void _translate_args_to_guest(PPCContext& ctx, uint8_t* base, std::tuple<TArgs..
 template <auto Func>
 __attribute__((noinline)) void HostToGuestFunction(PPCContext& ctx, uint8_t* base) {
   using ret_t = decltype(std::apply(Func, function_args(Func)));
+  // Host code from here: a Suspend() from another thread waits until we are back in game code.
+  rex::thread::GuestCodeScope host_code(false);
 
   auto args = function_args(Func);
   _translate_args_to_host<Func>(ctx, base, args);
@@ -464,6 +467,7 @@ T GuestToHostFunction(const TFunction& func, TArgs&&... argv) {
 
   _translate_args_to_guest(newCtx, base, args);
 
+  rex::thread::GuestCodeScope guest_code(true);
   if constexpr (std::is_function_v<TFunction>) {
     func(newCtx, base);
   } else if constexpr (std::is_integral_v<TFunction>) {

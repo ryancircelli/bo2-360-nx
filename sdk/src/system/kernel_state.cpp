@@ -222,6 +222,16 @@ KernelState::~KernelState() {
     dispatch_thread_->Wait(0, 0, 0, nullptr);
   }
 
+  // Threads parked by HoldExitingThread stay alive, as every exited thread did before it: an XThread
+  // destructor this late in shutdown would touch heaps and tables that are going away.
+  {
+    std::lock_guard<std::mutex> lock(exiting_threads_mutex_);
+    for (auto& t : exiting_threads_) {
+      t.release();
+    }
+    exiting_threads_.clear();
+  }
+
   // Unload through UnloadUserModule so the recompiled-DLL teardown runs.
   // call_entry=false because guest DllMain is unsafe at shutdown.
   while (!user_modules_.empty()) {
@@ -695,50 +705,7 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
     rex::string::copy_truncating(variable_ptr, executable_module_->path(), kExLoadedImageNameSize);
   }
 
-  // Spin up deferred dispatch worker.
-  // TODO(benvanik): move someplace more appropriate (out of ctor, but around
-  // here).
-  if (!dispatch_thread_running_) {
-    dispatch_thread_running_ = true;
-    dispatch_thread_ = object_ref<XHostThread>(new XHostThread(this, 128 * 1024, 0, [this]() {
-      auto global_lock = global_critical_region_.AcquireDeferred();
-      while (dispatch_thread_running_) {
-        global_lock.lock();
-        // Condition variables wake spuriously; popping an empty queue is a double free.
-        while (dispatch_thread_running_ && dispatch_queue_.empty()) {
-          dispatch_cond_.wait(global_lock);
-        }
-        if (!dispatch_thread_running_) {
-          global_lock.unlock();
-          break;
-        }
-        auto fn = std::move(dispatch_queue_.front());
-        dispatch_queue_.pop_front();
-        REXSYS_NOISY_DEBUG("Dispatch thread processing queued item ({} remaining)",
-                           dispatch_queue_.size());
-        global_lock.unlock();
-
-        // Throws out of fn leave the originating overlapped uncompleted and
-        // the waiting guest thread stuck; fail visibly rather than swallow.
-        try {
-          fn();
-        } catch (const std::exception& e) {
-          REX_FATAL("Dispatch thread: deferred completion threw '{}'", e.what());
-        } catch (...) {
-          REX_FATAL("Dispatch thread: deferred completion threw non-std exception");
-        }
-        REXSYS_NOISY_DEBUG("Dispatch thread completed item");
-      }
-      return 0;
-    }));
-    dispatch_thread_->set_name("Kernel Dispatch");
-    X_STATUS create_status = dispatch_thread_->Create();
-    if (XFAILED(create_status)) {
-      dispatch_thread_running_ = false;
-      dispatch_thread_.reset();
-      REX_FATAL("Failed to create kernel dispatch thread (status {:#x})", create_status);
-    }
-  }
+  StartDispatchThread();
 
   LoadAchievementsData();
 }
@@ -1183,6 +1150,22 @@ void KernelState::OnThreadExecute(XThread* thread) {
   (void)thread;
 }
 
+void KernelState::HoldExitingThread(object_ref<XThread> thread) {
+  std::vector<object_ref<XThread>> exited;
+  {
+    std::lock_guard<std::mutex> lock(exiting_threads_mutex_);
+    exited.swap(exiting_threads_);
+    exiting_threads_.push_back(std::move(thread));
+  }
+  // Each of these has parked itself and is on its way to pthread_exit: the join waits for that, frees its host
+  // stack and semaphore, and the reference drop then frees the XThread unless the guest still holds a handle.
+  for (auto& t : exited) {
+    if (auto* host = t->thread()) {
+      rex::thread::Wait(host, false);
+    }
+  }
+}
+
 void KernelState::OnThreadExit(XThread* thread) {
   auto global_lock = global_critical_region_.Acquire();
 
@@ -1298,6 +1281,53 @@ void KernelState::CompleteOverlappedImmediateEx(uint32_t overlapped_ptr, X_RESUL
                        XThread::GetCurrentThreadHandle());
 }
 
+void KernelState::StartDispatchThread() {
+  // Spin up deferred dispatch worker.
+  // TODO(benvanik): move someplace more appropriate (out of ctor, but around
+  // here).
+  if (!dispatch_thread_running_) {
+    dispatch_thread_running_ = true;
+    dispatch_thread_ = object_ref<XHostThread>(new XHostThread(this, 128 * 1024, 0, [this]() {
+      auto global_lock = global_critical_region_.AcquireDeferred();
+      while (dispatch_thread_running_) {
+        global_lock.lock();
+        // Condition variables wake spuriously; popping an empty queue is a double free.
+        while (dispatch_thread_running_ && dispatch_queue_.empty()) {
+          dispatch_cond_.wait(global_lock);
+        }
+        if (!dispatch_thread_running_) {
+          global_lock.unlock();
+          break;
+        }
+        auto fn = std::move(dispatch_queue_.front());
+        dispatch_queue_.pop_front();
+        REXSYS_NOISY_DEBUG("Dispatch thread processing queued item ({} remaining)",
+                           dispatch_queue_.size());
+        global_lock.unlock();
+
+        // Throws out of fn leave the originating overlapped uncompleted and
+        // the waiting guest thread stuck; fail visibly rather than swallow.
+        try {
+          fn();
+        } catch (const std::exception& e) {
+          REX_FATAL("Dispatch thread: deferred completion threw '{}'", e.what());
+        } catch (...) {
+          REX_FATAL("Dispatch thread: deferred completion threw non-std exception");
+        }
+        REXSYS_NOISY_DEBUG("Dispatch thread completed item");
+      }
+      return 0;
+    }));
+    dispatch_thread_->set_name("Kernel Dispatch");
+    X_STATUS create_status = dispatch_thread_->Create();
+    if (XFAILED(create_status)) {
+      dispatch_thread_running_ = false;
+      dispatch_thread_.reset();
+      REX_FATAL("Failed to create kernel dispatch thread (status {:#x})", create_status);
+    }
+  }
+}
+
 void KernelState::CompleteOverlappedDeferred(std::function<void()> completion_callback,
                                              uint32_t overlapped_ptr, X_RESULT result,
                                              std::function<void()> pre_callback,
@@ -1352,16 +1382,22 @@ void KernelState::CompleteOverlappedDeferredEx(
     }
   }
   X_HANDLE thread_handle = XThread::GetCurrentThreadHandle();
+  // The delay counts from the call, not from when the one dispatch thread reaches it: queued back to back,
+  // N completions used to take N x 100 ms.
+  auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(kDeferredOverlappedDelayMillis);
   auto global_lock = global_critical_region_.Acquire();
   dispatch_queue_.push_back(
-      [this, completion_callback, overlapped_ptr, thread_handle, pre_callback, post_callback]() {
+      [this, completion_callback, overlapped_ptr, thread_handle, pre_callback, post_callback, due]() {
         REXSYS_DEBUG("Deferred overlapped {:08X}: running pre_callback", overlapped_ptr);
         if (pre_callback) {
           pre_callback();
         }
         REXSYS_DEBUG("Deferred overlapped {:08X}: sleeping {}ms", overlapped_ptr,
                      kDeferredOverlappedDelayMillis);
-        rex::thread::Sleep(std::chrono::milliseconds(kDeferredOverlappedDelayMillis));
+        if (auto left = due - std::chrono::steady_clock::now(); left > std::chrono::steady_clock::duration::zero()) {
+          rex::thread::Sleep(std::chrono::duration_cast<std::chrono::milliseconds>(left) +
+                             std::chrono::milliseconds(1));
+        }
         uint32_t extended_error, length;
         REXSYS_DEBUG("Deferred overlapped {:08X}: running completion", overlapped_ptr);
         auto result = completion_callback(extended_error, length);

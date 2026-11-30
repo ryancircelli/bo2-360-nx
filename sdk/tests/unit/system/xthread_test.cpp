@@ -25,6 +25,7 @@
 #include <rex/system/xmemory.h>
 #include <rex/system/xsemaphore.h>
 #include <rex/system/xthread.h>
+using rex::X_RESULT;
 #include <rex/thread.h>
 #include <rex/thread/fiber.h>
 
@@ -114,6 +115,8 @@ TEST_CASE("A thread created suspended can be suspended again from outside", "[th
   rex::thread::Thread::CreationParameters params;
   params.create_suspended = true;
   auto thread = rex::thread::Thread::Create(params, [&]() {
+
+    rex::thread::GuestCodeScope game(true);  // a suspend from outside parks a thread only in game code
     while (!stop.load(std::memory_order_acquire)) {
       ticks.fetch_add(1, std::memory_order_relaxed);
     }
@@ -320,6 +323,49 @@ TEST_CASE("Starting a deferred overlapped call clears the caller's event", "[run
   CHECK(wait_status.load(std::memory_order_acquire) == uint32_t(X_STATUS_TIMEOUT));
 }
 
+
+TEST_CASE("Deferred overlapped calls queued together all complete about 100 ms later", "[runtime][overlapped]") {
+  rex::Runtime runtime(std::filesystem::current_path());
+  rex::RuntimeConfig config{};
+  config.tool_mode = true;
+  REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
+  auto* ks = runtime.kernel_state();
+
+  constexpr int kCalls = 5;  // one after another these took 5 x 100 ms
+  ks->StartDispatchThread();  // tool mode loads no executable, which is what starts it
+  uint32_t overlapped[kCalls];
+  for (auto& o : overlapped) {
+    o = ks->memory()->SystemHeapAlloc(sizeof(rex::system::XAM_OVERLAPPED));
+    REQUIRE(o != 0);
+    *ks->memory()->TranslateVirtual<rex::system::XAM_OVERLAPPED*>(o) = {};
+  }
+  auto start = std::chrono::steady_clock::now();
+  auto caller = rex::system::object_ref<rex::system::XHostThread>(
+      new rex::system::XHostThread(ks, 128 * 1024, 0, [&]() {
+        for (auto o : overlapped) {
+          ks->CompleteOverlappedDeferred([]() {}, o, 0);
+        }
+        return 0;
+      }));
+  REQUIRE(caller->Create() == X_STATUS_SUCCESS);
+  REQUIRE(caller->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+  auto done = [&]() {
+    for (auto o : overlapped) {
+      if (rex::system::XOverlappedGetResult(ks->memory()->TranslateVirtual(o)) == uint32_t(X_ERROR_IO_PENDING)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  while (!done() && std::chrono::steady_clock::now() - start < std::chrono::seconds(2)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  auto took = std::chrono::steady_clock::now() - start;
+  CHECK(done());
+  CHECK(took >= std::chrono::milliseconds(95));
+  CHECK(took < std::chrono::milliseconds(350));
+}
+
 TEST_CASE("A guest object body that is initialised again gets a fresh host object", "[runtime][object]") {
   rex::Runtime runtime(std::filesystem::current_path());
   rex::RuntimeConfig config{};
@@ -410,4 +456,61 @@ TEST_CASE("A zero-timeout wait on several objects sees a signaled one while anot
   stop = true;
   hammer.join();
   CHECK(timeouts == 0);
+}
+
+
+TEST_CASE("A thread created without a processor mask gets its creator's CPU number", "[runtime][thread][cpu]") {
+  rex::Runtime runtime(std::filesystem::current_path());
+  rex::RuntimeConfig config{};
+  config.tool_mode = true;
+  REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
+  auto* ks = runtime.kernel_state();
+
+  std::atomic<int> child_cpu{-1};
+  const uint32_t pinned_to_3 = (uint32_t(1) << 3) << 24;  // processor mask lives in the top byte of the flags
+  auto parent = rex::system::object_ref<rex::system::XHostThread>(
+      new rex::system::XHostThread(ks, 128 * 1024, pinned_to_3, [&]() {
+        auto child = rex::system::object_ref<rex::system::XHostThread>(
+            new rex::system::XHostThread(ks, 128 * 1024, 0, []() { return 0; }));
+        if (child->Create() == X_STATUS_SUCCESS) {
+          child_cpu.store(child->active_cpu(), std::memory_order_release);
+          child->Wait(0, 0, 0, nullptr);
+        }
+        return 0;
+      }));
+  REQUIRE(parent->Create() == X_STATUS_SUCCESS);
+  CHECK(parent->active_cpu() == 3);
+  REQUIRE(parent->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+  CHECK(child_cpu.load(std::memory_order_acquire) == 3);
+
+  // Made by a host thread (as the title's main thread is): CPU 0, however many threads came before.
+  auto top = rex::system::object_ref<rex::system::XHostThread>(
+      new rex::system::XHostThread(ks, 128 * 1024, rex::system::X_CREATE_SUSPENDED, []() { return 0; }));
+  REQUIRE(top->Create() == X_STATUS_SUCCESS);
+  CHECK(top->active_cpu() == 0);
+  REQUIRE(top->Resume() == X_STATUS_SUCCESS);
+  REQUIRE(top->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+}
+
+// pthread_exit runs no C++ destructors on macOS, so Exit's own reference to the thread was never dropped: every
+// exited thread stayed registered with its host thread, stack and semaphore. Now the next exiting thread frees it.
+TEST_CASE("An exited thread is freed once the next thread exits", "[runtime][thread][exit]") {
+  rex::Runtime runtime(std::filesystem::current_path());
+  rex::RuntimeConfig config{};
+  config.tool_mode = true;
+  REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
+  auto* ks = runtime.kernel_state();
+  auto run_one = [&]() {
+    auto t = rex::system::object_ref<rex::system::XHostThread>(
+        new rex::system::XHostThread(ks, 128 * 1024, 0, []() { return 0; }));
+    REQUIRE(t->Create() == X_STATUS_SUCCESS);
+    REQUIRE(t->Wait(0, 0, 0, nullptr) == X_STATUS_SUCCESS);
+    t->ReleaseHandle();  // the creator closes its handle, as a game's CloseHandle does
+    return t->thread_id();
+  };
+  uint32_t first = run_one();
+  CHECK(ks->GetThreadByID(first));  // parked until another thread exits
+  uint32_t second = run_one();
+  CHECK_FALSE(ks->GetThreadByID(first));
+  CHECK(ks->GetThreadByID(second));
 }

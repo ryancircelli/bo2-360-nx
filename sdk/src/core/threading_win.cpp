@@ -488,4 +488,7 @@ void Thread::Exit(int exit_code) {
   ExitThread(exit_code);
 }
 
+GuestCodeScope::GuestCodeScope(bool) {}
+GuestCodeScope::~GuestCodeScope() {}
+
 }  // namespace rex::thread
