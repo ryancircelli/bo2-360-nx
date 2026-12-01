@@ -52,7 +52,7 @@ result.json records the slot count, solo, and the games running during the job (
 games_max, full_speed = no other game at any sample), so a 3-game run is never read as a full-speed one.
 """
 import traceback
-import errno, fcntl, json, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, time
+import errno, fcntl, json, os, re, resource, select, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 SPOOL = os.path.expanduser(os.environ.get('RUNQ_SPOOL', '~/Games/Xbox360/bo2-build/runq'))
 D = {k: os.path.join(SPOOL, k) for k in ('queue', 'running', 'done', 'jobs', 'builds', 'bin', 'remote')}
@@ -76,7 +76,21 @@ def wanted_power_mode(running_jobs):
     picture checks, idle -- in High Power Mode (2). A running job with env RUNQ_POWERMODE=keep sets the mode itself."""
     if any((j.get('env') or {}).get('RUNQ_POWERMODE') == 'keep' for j in running_jobs):
         return None
-    return 1 if any(j.get('quiet_machine') for j in running_jobs) else 2
+    # owner 2026-11-29: mode follows the job type: every speed measurement (machine-alone, perf, bench) in Low Power,
+    # everything else (builds, gates, picture checks, idle) in High Power
+    def measured(j):
+        return bool(j.get('quiet_machine')) or j.get('class') in (4, 5, 'perf', 'bench')
+    return 1 if any(measured(j) for j in running_jobs) else 2
+
+
+def read_power_mode():
+    """The mode macOS is really in for the current power source (0 automatic, 1 low, 2 high), or None."""
+    try:
+        out = subprocess.run(['/usr/bin/pmset', '-g'], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'^\s*powermode\s+(\d)', out, re.M)
+    return int(m.group(1)) if m else None
 
 
 def set_power_mode(mode):
@@ -220,6 +234,45 @@ def freeze_stall_log(jid, pids):
         freeze_log(f'{jid} stall frozen={len(secs)} pid_s={sum(secs):.0f} max_s={max(secs):.0f}')
 
 
+# One rule for "is a game": the process is the executable of a rexglue app bundle (X.app/Contents/MacOS/exe with
+# librexruntime/librexapp beside it, exe != the launcher stub named after the bundle). Bare names cover non-bundle dev builds.
+GAME_EXES = ('bo2zm', 'nfsmw', 'fh1', 'gears', 'halo3', 'fallout3', 'ac1', 'me2', 'nfshp', 'nfsmw2012', 'bo1', 'bo1_mp')
+ORPHAN_GAME_MIN_AGE_S = 900   # a test game this old with no live job above it is an orphan (11-23: ppid 1, 2-3 days, 80-140% CPU)
+_APP_EXE = re.compile(r'^(.*?\.app/Contents/MacOS)/(\S+)')
+
+
+def is_game_proc(p):
+    m = _APP_EXE.match(p['command'])
+    if not m:
+        return p['exe'] in GAME_EXES
+    d, exe = m.groups()
+    if p['command'][len(d) + 1:].startswith(os.path.basename(os.path.dirname(os.path.dirname(d)))[:-4]):
+        return False
+    return exe in GAME_EXES or any(os.path.exists(os.path.join(d, lib)) for lib in ('librexruntime.dylib', 'librexapp.dylib'))
+
+
+def is_stray_test_game(p):
+    """A game started outside runq's job tree and not from ~/Games/Launchers (the owner's apps): frozen in solo runs."""
+    return is_game_proc(p) and 'Games/Launchers' not in p['command']
+
+
+def orphan_games(procs, live_roots, has_mute_env, min_age_s=ORPHAN_GAME_MIN_AGE_S):
+    """pids of test games (REX_AUDIO_MUTE=true, so never the owner's) no live job owns. live_roots = pids of running job wrappers."""
+    owned = set()
+    for r in live_roots:
+        owned |= process_descendants(procs, r)
+    return [p['pid'] for p in procs if is_game_proc(p) and p['pid'] not in owned and p['elapsed_s'] >= min_age_s
+            and not p['state'].startswith('Z') and has_mute_env(p['pid'])]
+
+
+def pid_has_mute_env(pid):
+    try:
+        out = subprocess.run(['ps', '-E', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return 'REX_AUDIO_MUTE=true' in out
+
+
 def solo_freeze_targets(procs, protected, game, own_out='', prev=None):
     """pids a measured run may freeze. procs = process snapshot (pid/ppid/exe/command/state/cpu_s/elapsed_s).
     prev = {pid: cpu_s} from the previous scan (updated here); None = no CPU filter (everything matching)."""
@@ -246,7 +299,7 @@ def solo_freeze_targets(procs, protected, game, own_out='', prev=None):
                          for c in chain)
         # any compiler/linker, even an orphaned build.sh/ninja tree outside buildq, whose argv has no agent path
         if (shell_root or AGENT_PATHS.search(p['command']) or FREEZE_REPLAY.search(p['command'])
-                or is_compiler_process(p) or any('bin/buildq' in c['command'] for c in chain)):
+                or is_stray_test_game(p) or is_compiler_process(p) or any('bin/buildq' in c['command'] for c in chain)):
             if prev is None or freeze_busy(p, by, prev):
                 out.append(pid)
     if prev is not None:
@@ -752,6 +805,7 @@ def read_gauges():
         g[name] = int(m.group(1)) if m else None
     m = re.search(r'"Device Utilization %"=(\d+)', sh(['/usr/sbin/ioreg', '-r', '-d', '1', '-w0', '-c', 'AGXAccelerator']))
     g['gpu'] = int(m.group(1)) if m else None
+    g['powermode'] = read_power_mode()
     return g
 
 
@@ -766,6 +820,9 @@ def summarize_gauges(series):
     out = {'samples': len(gs), 'thermal_limited': any(g.get('thermal_limited') for g in gs),
            'thermal_detail': next((g['thermal_detail'] for g in gs if g.get('thermal_limited')), ''),
            'pressure_max': max(vals('pressure'), default=None),
+           # power modes seen after the first 20 s (the daemon sets the mode on the tick after the job starts)
+           'powermodes': sorted({g['powermode'] for t, g in series
+                                 if g.get('powermode') is not None and t - series[0][0] >= 20}),
            'swap_used_mb_start': (vals('swap_used_mb') or [None])[0], 'swap_used_mb_end': (vals('swap_used_mb') or [None])[-1]}
     for k in ('swapins', 'swapouts', 'pageouts', 'pageins'):
         v = vals(k)
@@ -776,10 +833,14 @@ def summarize_gauges(series):
     return out
 
 
-def machine_state_invalid_reason(gauges):
-    """Thermal throttling or memory pressure above normal during the run, or None."""
+def machine_state_invalid_reason(gauges, want_mode=None):
+    """Thermal throttling, memory pressure above normal, or the wrong power mode during the run, or None."""
     if not gauges:
         return None
+    if want_mode is not None and any(m != want_mode for m in gauges.get('powermodes') or []):
+        names = {0: 'automatic', 1: 'low', 2: 'high'}
+        return ('power mode was ' + '/'.join(names.get(m, str(m)) for m in gauges['powermodes']) +
+                f' during the run (a speed run must stay in {names.get(want_mode)} power)')
     if gauges.get('thermal_limited'):
         return 'thermal throttling during the run: ' + (gauges.get('thermal_detail') or 'limited')
     if (gauges.get('pressure_max') or 1) >= 2:
@@ -957,7 +1018,8 @@ def compiler_processes():
             argv = command.split()
         if not argv:
             continue
-        exe = os.path.basename(argv[0])
+        bundle = re.match(r'^(.*?\.app/Contents/MacOS/\S+)', command)   # a space in 'BO2 Fix2.app' must not truncate the name
+        exe = os.path.basename(bundle.group(1) if bundle else argv[0])
         proc = {'pid': pid, 'ppid': ppid, 'state': state, 'exe': exe, 'cpu_s': cpu_s, 'elapsed_s': elapsed_s,
                 'command': command[:1000]}
         all_processes.append(proc)
@@ -1317,6 +1379,52 @@ def job_uses_boot_test(job):
     cmd = job.get('cmd') or []
     args = [cmd] if isinstance(cmd, str) else cmd
     return any(os.path.basename(str(arg).strip()) == 'boot_test.sh' for arg in args)
+
+
+def job_shape(j):
+    """(kind, app, detail) of a job for the duplicate notice (queue-job-combining), or None."""
+    cmd = [str(c) for c in ((j.get('cmd') or []) if not isinstance(j.get('cmd'), str) else [j['cmd']])]
+    s, app = ' '.join(cmd), j.get('app')
+    if (j.get('name') or '').startswith('replay-gate-') and (j.get('name') != 'replay-gate-all') or 'rexgpu-replay' in s:
+        return ('replay', None, None)
+    if '--inner' in cmd and any(c.endswith('gate.py') for c in cmd):
+        i = cmd.index('--inner')
+        return ('gate', app, tuple(cmd[i + 1:i + 3]))
+    if job_uses_boot_test(j) and '--route' in cmd:
+        route = cmd[cmd.index('--route') + 1]
+        bench = any(k.startswith('REX_BENCH_') for k in route_vars(j))
+        return ('bench' if bench else 'route', app, os.path.basename(route))
+    return None
+
+
+def combine_hint(job, queued):
+    """One line naming the combined form when this submission repeats a queued job's shape; None otherwise. No refusal."""
+    me = job_shape(job)
+    if not me:
+        return None
+    same = [q for q in queued if job_shape(q) and job_shape(q)[:2] == me[:2] and q is not job and (not job.get('id') or q.get('id') != job.get('id'))]
+    kind, app, det = me
+    if kind == 'replay':
+        n = len(same)
+        return (f'{n} per-trace replay-gate job(s) already queued: `replay-gate check BUILD_DIR` (queue-job-combining) runs the whole '
+                'trace set as ONE runq job with per-trace verdicts; --per-trace keeps this form') if n else None
+    if kind == 'gate':
+        gates = {job_shape(q)[2] for q in same if job_shape(q)[2][1:] == det[1:]}
+        if not gates:
+            return None
+        if det[0] in ('boot', 'guide', 'drive') and any(g[0] in ('boot', 'guide', 'drive') for g in gates):
+            return (f'this app already has {", ".join(sorted(g[0] for g in gates))} gate job(s) queued: `gate.py all {det[1]} --app APP` '
+                    'runs boot + guide + drive as ONE job (same three gate.txt results; drive proves boot)')
+        if det in gates:
+            return f'an identical {det[0]} gate for this app is already queued: check `runq status` before adding a repeat'
+        return None
+    if not any(job_shape(q)[2] == det for q in same):
+        return None
+    if kind == 'bench':
+        return (f'{det} for this app is already queued: N bench windows in ONE boot: --env BENCH_REPS=N (abverdict.py --bench --rounds); '
+                'separate boots are still needed for an A/B verdict (WORKFLOW.md "Combine runs")')
+    return (f'{det} for this app is already queued: N loads in ONE launch, one line each: '
+            '`gate.py loads GAME --app APP --route R --reps N --until LOGLINE --reload CMD` (WORKFLOW.md "Combine runs")')
 
 
 def missing_summary_reason(run, res):
@@ -1840,7 +1948,10 @@ class Daemon:
                     if subprocess.run(['plutil', '-replace', 'CFBundleIdentifier', '-string', nid, plist],
                                       capture_output=True).returncode == 0:
                         job['metal_cache_id'] = nid
-        port = str(self.c['port_base'] + 2000 * slot)
+        port = self.c['port_base'] + 2000 * slot
+        if port > 64511:
+            port -= 62000   # shortcut: wraps below port_base; distinct for slots up to 12, enough for 5 fg + lane slots
+        port = str(port)
         subst = {'{APP}': app, '{OUT}': out, '{PORT}': port, '{SLOT}': str(slot), '{IN}': os.path.join(out, 'in')}
         if job.get('inputs'):   # same layout the laptop worker builds: {IN}/<basename> (symlinks here, nothing to copy)
             os.makedirs(subst['{IN}'], exist_ok=True)
@@ -1948,9 +2059,14 @@ class Daemon:
         env['REX_HEADLESS'] = 'false' if job.get('allow_window') else 'true'
         env['SDL_HIDAPI_LIBUSB'] = '0'
         env['SDL_JOYSTICK_HIDAPI'] = '0'
+        # the owner's Bluetooth pad reached a background test game through GameController/IOKit and drove its
+        # Guide (2026-11-29): test games see no real controllers at all; routes use the script pad driver
+        env['SDL_JOYSTICK_MFI'] = '0'
+        env['SDL_JOYSTICK_IOKIT'] = '0'
         env.update(RUNQ_QUIET_CORES=str(self.c.get('quiet_outside_max_cores', QUIET_OUTSIDE_MAX_CORES)),
                    RUNQ_QUIET_CALM_S=str(self.c.get('quiet_calm_s', QUIET_CALM_S)),
                    RUNQ_QUIET_WAIT_CAP_S=str(self.c.get('quiet_wait_cap_s', QUIET_GATE_CAP_S)))
+        env['REX_NET_SYSTEM_PORT_OFFSET'] = port  # per-slot game socket port; a job's own env (multi-copy) overrides below
         env.update(job.get('env') or {})
         env.update(RUNQ_HOST='mac', RUNQ_JOB=job['id'], RUNQ_SLOT=str(slot), RUNQ_OUT=out, BO2_NET_PORT_OFFSET=port)
         if job_class(job) == CLASSES['perf']:
@@ -2163,7 +2279,11 @@ class Daemon:
             live.add(pid)
             old = m['prev'].get(pid)
             m['prev'][pid] = p['cpu_s']
-            if old is None or p['cpu_s'] <= old:
+            if old is None:   # started since the last tick (a relaunched game child): the host ticks saw its CPU, so credit it all
+                if p['elapsed_s'] > dt + 5:
+                    continue
+                old = 0.0
+            if p['cpu_s'] <= old:
                 continue
             d = p['cpu_s'] - old
             deltas[pid] = d
@@ -2177,7 +2297,14 @@ class Daemon:
                 names[p['exe']] = names.get(p['exe'], 0.0) + d
         for pid in set(m['prev']) - live:
             m['prev'].pop(pid, None)
-        m['obj'].add(dt, max(0.0, busy - (game_cpu + own + demoted) / dt), game_cpu / dt, names)
+        # the snapshot can lag the host ticks either way: let a tick go negative so the catch-up tick gives CPU back,
+        # but never let the running outside total drop below 0
+        rest = busy - (game_cpu + own + demoted) / dt
+        m['cum'] = m.get('cum', 0.0) + rest * dt
+        if m['cum'] < 0:
+            rest -= m['cum'] / dt
+            m['cum'] = 0.0
+        m['obj'].add(dt, rest, game_cpu / dt, names)
         # heavy non-interactive outside work started during the run (codesign, pack, zip, rg ...): freeze until the end
         qp = j.setdefault('quiet_pids', [])
         for p in PROCESS_SNAPSHOT:
@@ -2451,7 +2578,7 @@ class Daemon:
                     res['outside']['note'] = f'game ran on efficiency cores on a quiet machine (P-core share {pshare:.2f}, min {pmin})'
                     res['p_share_low_quiet'] = pshare
             why = [r for r in (hot,
-                               machine_state_invalid_reason(gauges),
+                               machine_state_invalid_reason(gauges, want_mode=wanted_power_mode([job])),
                                frames_stopped_reason(run, res['wall_s'],
                                                      float(res.get('quiet_machine', {}).get('waited_s') or 0))) if r]
             faults = game_fault_count(run)
@@ -2605,11 +2732,26 @@ class Daemon:
                                       'since_s': round(time.time() - v['start']),
                                       'paused_s': round(v.get('paused_s', 0.0) + (time.time() - v['lane_t'] if v.get('lane_pids') else 0.0))} for k, v in self.jobs.items()},
                       'quiet_starting': self.quiet_starting,
-                      'queued': self.queued(), 'last_start_by_owner': self.last_start, 'phase': self.phase,
+                      'queued': self.queued(), 'last_start_by_owner': self.last_start, 'phase': dict(self.phase, holder=self.closing_holder()) if self.phase.get('closing') else self.phase,
                       'outside_builds': self.outside_builds})
 
     def fg_jobs(self):
         return [v for v in self.jobs.values() if not v.get('lane')]
+
+    def closing_holder(self):
+        """The running ordinary game with the most expected time left: what keeps a closing window from flipping to solo.
+        -> {'id', 'name', 'left_s'} or None. An overrun job counts as its timeout allows (0 without one)."""
+        now, best = time.time(), None
+        hist = getattr(self, 'hist', ({}, {}))
+        for k, v in self.jobs.items():
+            if v.get('lane') or is_solo(v['job']):
+                continue
+            left = v['start'] + estimate_s(v['job'], hist) - now
+            if left <= 0 and v['job'].get('timeout_s'):
+                left = v['start'] + v['job']['timeout_s'] - now
+            if best is None or left > best['left_s']:
+                best = {'id': k, 'name': v['job'].get('name'), 'left_s': round(max(0.0, left))}
+        return best
 
     def lane_sync(self):
         """Long-lane jobs run through ordinary windows and are SIGSTOPped for the whole solo window (a stopped job
@@ -2619,7 +2761,10 @@ class Daemon:
             if not v.get('lane') or v['killing'] or v.get('idle_stopped'):
                 continue
             f = os.path.join(D['running'], jid + '.lanestop')
-            cap = cfg().get('lane_pause_max_s', 1800)
+            # Live sessions use condition-based control, so repeated pauses are safe. Demoting one
+            # during a solo window resumes its CPU and blocks every remaining solo job. Keep it
+            # in the lane for its lifetime; only ordinary long-lane jobs have a pause budget.
+            cap = float('inf') if is_live_session_job(v['job']) else cfg().get('lane_pause_max_s', 1800)
             if v.get('lane_pids') and time.time() - v['lane_t'] + v.get('paused_s', 0.0) > cap:
                 # a paused job cannot finish a wall-timed route anyway: past the cap it runs and blocks windows like any job
                 self.lane_resume(jid, v)
@@ -2691,6 +2836,22 @@ class Daemon:
                 self.resume_builds(stale)
                 wjson(os.path.join(D['queue'], qf), job)
 
+    def kill_orphan_games(self):
+        """TERM (then KILL on the next pass) test games that no running job owns: finished jobs leave them behind."""
+        if time.time() - getattr(self, 'orphan_scan', 0.0) < 30:
+            return
+        self.orphan_scan = time.time()
+        orph = orphan_games(PROCESS_SNAPSHOT or [], [j['proc'].pid for j in self.jobs.values()], pid_has_mute_env)
+        for pid in orph:
+            sig = signal.SIGKILL if pid in getattr(self, 'orphan_termed', set()) else signal.SIGTERM
+            self.log(f'orphan test game pid {pid} (no live job): {"KILL" if sig == signal.SIGKILL else "TERM"} {by_pid_cmd(pid)}')
+            try:
+                os.kill(pid, signal.SIGCONT)
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        self.orphan_termed = set(orph)
+
     def tick(self):
         """One pass of the daemon loop; True = exit."""
         self.c = cfg()
@@ -2705,6 +2866,13 @@ class Daemon:
         set_aging(self.c)
         self.reap()
         want_mode = wanted_power_mode([v['job'] for v in self.jobs.values()])
+        # check the real mode every 15 s: someone (or macOS on a power-source change) may have changed it under us
+        if time.time() - getattr(self, 'power_checked', 0) >= 15:
+            self.power_checked = time.time()
+            real = read_power_mode()
+            if real is not None and getattr(self, 'power_mode', None) is not None and real != self.power_mode:
+                self.log(f'power mode drifted to {real} (expected {self.power_mode}): setting it again')
+                self.power_mode = None
         if want_mode is not None and want_mode != getattr(self, 'power_mode', None):
             ok = set_power_mode(want_mode)
             self.log(f'power mode -> {"low" if want_mode == 1 else "high"}'
@@ -2714,6 +2882,10 @@ class Daemon:
         # keep a perf batch (build cap 0) for work that never starts here (sim: test_laptop_jobs_do_not_hold_mac)
         hb = laptop_state()
         qjobs = [(qf, j) for qf in self.queued() for j in [rjson(os.path.join(D['queue'], qf)) or {}] if mac_may_run(j, hb)]
+        # owner playing: paused_until holds the queue, but ids listed in config pause_allow may still start
+        pause_allow = set(self.c.get('pause_allow') or []) if paused(self.c) else set()
+        if pause_allow:
+            qjobs = [(qf, j) for qf, j in qjobs if j.get('id') in pause_allow]
         q = [qf for qf, _ in qjobs]
         needs_power = any(is_quiet(j) for _, j in qjobs)
         if needs_power and time.time() - self.power_checked_at >= 15:
@@ -2769,6 +2941,13 @@ class Daemon:
         # Neither kind waits for the other's whole backlog. Fair order inside each kind is sched_key.
         solos_w = [j for _, j in qjobs if is_solo(j) and j.get('id') in perf_eligible]
         ords_w = [j for _, j in qjobs if not is_solo(j) and j.get('id') in power_eligible]
+        # manager 11-30 (runq-ord-window-idle): an ordinary window with an empty machine, solos waiting and no ordinary
+        # job it would admit sat idle up to the solo-share floor (8 and 34 min seen). Ordinary jobs that cannot start
+        # now do not count as waiting, so the window hands over at once; long aged ones start at the next window's start.
+        if self.phase['phase'] == 'ord' and solos_w and not (self.fg_jobs() or self.outside):
+            _now = time.time()
+            ords_w = [j for j in ords_w if phase_admits(self.phase, False, _now, True, estimate_s(j, getattr(self, 'hist', None) or history_wall()),
+                                                        _now - j.get('submitted_t', _now), True, False, self.c)]
         new_phase = phase_step(self.phase, time.time(), solos_w, ords_w, not (self.fg_jobs() or self.outside),
                                any(is_solo(j['job']) for j in self.jobs.values()), self.c)
         if new_phase is not self.phase:
@@ -2788,6 +2967,7 @@ class Daemon:
             # A TERM stops new launches; release the perf hold so token-waiting buildq jobs can finish.
             self.perf_batch.clear()
             self.build_interleave_until = 0.0
+        self.kill_orphan_games()
         self.outside = (games_outside({j['proc'].pid for j in self.jobs.values()})
                         if self.c.get('count_outside_games', True) else [])
         free = self.c['slots'] - len(self.outside)
@@ -2805,7 +2985,7 @@ class Daemon:
         # a lane job stopped for the solo window holds no slot: with 3 of them (live sessions, long builds) the window
         # never got a slot and the queue idled until lane_pause_max_s (sim: test_live_session_does_not_idle_queue)
         holding = lambda: sum(not v.get('lane_pids') for v in self.jobs.values())
-        while q and not self.stop_requested and not paused(self.c) and not solo_running and holding() < free:
+        while q and not self.stop_requested and (not paused(self.c) or pause_allow) and not solo_running and holding() < free:
             if self.phase['phase'] == 'solo':
                 self.build_interleave_until = 0.0   # builds wait for the ordinary window; the batch is short
             interleave_active = self.build_interleave_active()
@@ -2817,12 +2997,14 @@ class Daemon:
                 self.hist, self.hist_t = history_wall(), time.time()
             solo_waiting = any(is_solo(j) and not adapter_hold_reason(j, self.power_status) for _, j in qjobs)
             machine_empty = not (self.fg_jobs() or self.outside)
+            hold = self.closing_holder() if self.phase.get('closing') else None
+            hold_left = hold['left_s'] if hold else 0.0
             lane_ok = sum(bool(v.get('lane')) for v in self.jobs.values()) < LANE_MAX
             for qf in q:
                 job = rjson(os.path.join(D['queue'], qf)) or {}
                 if not phase_admits(self.phase, is_solo(job), time.time(), machine_empty,
                                     estimate_s(job, self.hist), time.time() - job.get('submitted_t', time.time()),
-                                    solo_waiting, interleave_active, self.c, lane_ok and lane_safe(job)):
+                                    solo_waiting, interleave_active, self.c, lane_ok and lane_safe(job), hold_left):
                     continue
                 if adapter_hold_reason(job, self.power_status):
                     continue
@@ -2940,6 +3122,9 @@ def job_owner(j):
 PERF_HOLD_MAX_S = 900   # a speed job held by outside builds this long runs anyway, outside builds frozen
 SOLO_SHORT_S = 300       # while a solo job waits, only jobs expected to finish within this start...
 SOLO_LONG_MAX_AGE_S = 1800   # ...except a long job that has itself waited this long (no starving the soaks)
+LONG_EST_CAP_S = 900    # while a solo job waits, a game estimated longer than this starts only at the beginning of a window
+LONG_START_S = 120      # ...i.e. within this long of the window opening (and only once it has waited SOLO_LONG_MAX_AGE_S)
+CLOSING_REOPEN_S = 300  # a closing window held open by a game with more than this left admits jobs that end before it
 SOLO_BATCH_N = 3        # solo jobs run back to back per solo window
 ORD_WINDOW_S = 900      # an ordinary window lasts this long while solo jobs wait
 ORD_GRACE_S = 300       # a game may outlast the window by this much when it starts
@@ -3006,22 +3191,30 @@ def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
     age = now - ph['t0']
     floor = max(float(c.get('ord_min_s', ORD_MIN_S)), float(c.get('solo_share_ratio', SOLO_SHARE_RATIO)) * ph.get('prev_solo_s', 0.0))
     urgent = any(j.get('bump') or j.get('urgent') for j in solos) and age >= floor
-    urgent = urgent or any(is_aged(j, now) for j in solos)   # aged solo/bench job forces its window (no floor)
+    # manager 11-28: with aged jobs on BOTH sides the aged solos re-took the machine after a 4 s ordinary window, 30 times
+    # in a row (89 ordinary jobs starved, builds frozen). Aged solos skip the floor only when no ordinary job is aged.
+    urgent = urgent or (any(is_aged(j, now) for j in solos) and (age >= floor or not any(is_aged(j, now) for j in ords)))
     closing = urgent or not ords or age >= max(floor, float(c.get('ord_window_s', ORD_WINDOW_S)))
     if closing and machine_empty:
         return new_phase('solo', now)
-    return ph if closing == bool(ph.get('closing')) else dict(ph, closing=closing)
+    return ph if closing == bool(ph.get('closing')) else dict(ph, closing=closing, closing_t=now)
 
 
-def phase_admits(ph, solo, now, machine_empty, est_s, age_s, solo_waiting, interleave_active, c, lane_ok=False):
-    """May this queued job start now under the current window?"""
+def phase_admits(ph, solo, now, machine_empty, est_s, age_s, solo_waiting, interleave_active, c, lane_ok=False, hold_left_s=0.0):
+    """May this queued job start now under the current window? hold_left_s: expected time left of the longest running
+    ordinary game, which is what keeps a closing window open (see closing_holder)."""
     if ph['phase'] == 'solo':
         n = max(1, int(c.get('solo_batch_n', SOLO_BATCH_N)))
         if solo:
             return machine_empty and ph.get('solo_started', 0) < n
         return False   # no ordinary job of any length starts until the solo batch has run (build windows are off in it)
-    if solo or ph.get('closing'):
+    if solo:
         return False
+    if ph.get('closing'):
+        # closing-window-idle (11-27 16:14): one long game held a closing window 35 min with 2 of 3 slots idle. While it
+        # has more than closing_reopen_s left, a job that surely ends before it may start; solos still get the flip
+        # the moment the machine empties.
+        return hold_left_s > float(c.get('closing_reopen_s', CLOSING_REOPEN_S)) and est_s * 1.5 <= hold_left_s
     if not solo_waiting:
         return True
     if lane_ok and is_lane_est(est_s, c):
@@ -3033,7 +3226,9 @@ def phase_admits(ph, solo, now, machine_empty, est_s, age_s, solo_waiting, inter
               float(c.get('solo_share_ratio', SOLO_SHARE_RATIO)) * ph.get('prev_solo_s', 0.0))
     left = ph['t0'] + win - now
     # (estimates are medians; tonight a 23 min estimate ran 45 min, so budget 1.5x)
-    return est_s * 1.5 <= max(SOLO_SHORT_S, left + ORD_GRACE_S) or age_s >= SOLO_LONG_MAX_AGE_S
+    fits = est_s * 1.5 <= max(SOLO_SHORT_S, left + ORD_GRACE_S) and est_s <= float(c.get('long_est_cap_s', LONG_EST_CAP_S))
+    # a long job that has waited 30 min starts only at the beginning of a window (it would hold a late one open for ever)
+    return fits or (age_s >= SOLO_LONG_MAX_AGE_S and now - ph['t0'] <= float(c.get('long_start_s', LONG_START_S)))
 
 
 OWNER_PRIORITY = []   # config.json owner_priority, copied here by the daemon: first pick, after bumped jobs
@@ -3112,6 +3307,73 @@ def history_wall():
     return {k: med(v) for k, v in by_name.items()}, {k: med(v) for k, v in by_owner.items()}
 
 
+GATE_BOOT_S = 150   # ready wait + teardown added to a route's length or a gate's --secs
+
+
+def job_route_file(j):
+    """The .route a job drives: its --route argument (or a bare .route argument); a bare name is looked up like gate.py
+    does (next to gate.py, then runq/bin/routes)."""
+    cmd = j.get('cmd') or []
+    cmd = [str(a) for a in ([cmd] if isinstance(cmd, str) else cmd)]
+    r = next((cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == '--route'), None) or next((a for a in cmd if a.endswith('.route')), None)
+    if not r:
+        return None
+    gate = next((a for a in cmd if os.path.basename(a) == 'gate.py'), None)
+    dirs = [j.get('cwd') or '.']
+    if gate:
+        dirs.insert(0, os.path.join(os.path.dirname(gate), 'routes'))
+    dirs.append(os.path.join(SPOOL, 'bin', 'routes'))
+    for d in dirs:
+        for cand in (r, r + '.route'):
+            p = cand if os.path.isabs(cand) else os.path.join(d, cand)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def route_seconds(path):
+    """Largest pad time or duration_s in a route file (gate.py route_len)."""
+    best = 0.0
+    try:
+        for line in open(path, errors='replace'):
+            line = line.split('#', 1)[0]
+            m = re.match(r'\s*duration_s\s*=\s*(\d+)', line)
+            if m:
+                best = max(best, float(m.group(1)))
+            if re.match(r'\s*pad\d', line):
+                for t in re.findall(r'(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?:', line):
+                    best = max(best, float(t[1] or t[0]))
+    except OSError:
+        return None
+    return best or None
+
+
+def route_estimate_s(j):
+    """Expected wall time of a game job known BEFORE it runs: its route's length (scaled by gate.py --ff) or a gate.py
+    --secs, plus the boot; never above its timeout. None when neither is known."""
+    cmd = [str(a) for a in (j.get('cmd') if isinstance(j.get('cmd'), list) else [])]
+    flag = lambda k: next((cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == k), None)
+    est = None
+    rp = job_route_file(j)
+    secs = route_seconds(rp) if rp else None
+    if secs is None and any(os.path.basename(a) == 'gate.py' for a in cmd) and '--inner' in cmd:
+        try:
+            secs = float(flag('--secs') or 45)
+        except ValueError:
+            secs = 45.0
+    elif secs is not None:
+        try:
+            ff = float(flag('--ff') or 0)
+        except ValueError:
+            ff = 0.0
+        secs = secs / ff if ff > 1 else secs
+    if secs is not None:
+        est = secs + GATE_BOOT_S
+        if j.get('timeout_s'):
+            est = min(est, float(j['timeout_s']))
+    return est
+
+
 def estimate_s(j, hist):
     by_name, by_owner = hist
     n = re.sub(r'-\d+$', '', j.get('name') or '')
@@ -3119,6 +3381,9 @@ def estimate_s(j, hist):
         return by_name[n]
     if j.get('scene') or j.get('run_dir'):
         return max(60, j.get('timeout_s', 600) - 240 + 60)   # the duration plus the boot
+    r = route_estimate_s(j)
+    if r:
+        return r
     if job_owner(j) in by_owner:
         return by_owner[job_owner(j)]
     return min(j.get('timeout_s', 600), 600)
@@ -3304,12 +3569,20 @@ def live_idle_info(job, now, config):
 def submit_refusal(job):
     """The common invalid submissions of the 11-24 waste audit, refused before they cost a run. -> message or None."""
     cmd = job.get('cmd') or []
+    flat = ' '.join(str(c) for c in ([cmd] if isinstance(cmd, str) else cmd))
+    if re.search(r'(^|[\s/])runq\s+(submit|live\s+start)\b', flat):
+        return ('the command itself runs `runq submit`: the outer job would hold a test slot at 0% CPU while the inner job '
+                'waits in the queue (11-28: hours). Submit the inner command directly, or run the tool outside runq.')
     if laptop_ssh_command(cmd) and job.get('where', 'mac') != 'laptop':
         return 'SSH work on the laptop must use --where laptop; submit the command to run there directly (without ssh).'
     if job_uses_boot_test(job) and '--route' not in cmd:
         return ('boot_test.sh without --route records no FPS (the result is invalid: "FPS summary missing"). '
                 'Submit with --route ROUTE (runq builds the boot_test command itself).')
     bench = sorted(k[4:].lower() for k in route_vars(job) if re.match(r'REX_(BENCH_|CLOCK_FRAME_LOCK_HZ$)', k))
+    if route_vars(job).get('BENCH_REPS') and 'bench_rounds' not in bench:   # boot_test --reps / BENCH_REPS sets bench_rounds
+        bench.append('bench_rounds')
+    if not bench and re.search(r'gate\.py\S*\s+(--inner\s+)?bench\s+\w+.*--savepoint', flat):
+        bench = ['bench_frames', 'bench_warmup_frames']   # gate.py bench --savepoint sets them itself
     if job_class(job) == CLASSES['bench'] and not bench:
         return ('class bench needs a bench route (REX_BENCH_FRAMES etc., e.g. tools/mac/bench/town4_rounds.route); '
                 'without one the job writes no bench result.')
@@ -3523,10 +3796,25 @@ def cmd_submit(argv):
         sys.exit('runq submit: give --scene, --route or -- CMD')
     if solo and not solo_has_speed_signal(job):
         sys.exit(f'runq submit: {NO_SIGNAL_SOLO_MSG}')
+    if cmd and not a.timeout and not lane_safe(job) and not route_estimate_s(job):
+        print('runq: warning: a game job with no --timeout and no route to estimate from gets the default 1800 s timeout and an '
+              'unknown length; the queue cannot plan around it (a long one held a closing window 35 min on 11-27). Pass --timeout.',
+              file=sys.stderr)
     job['where'] = a.where
     why = submit_refusal(job)
     if why:
         sys.exit(f'runq submit: refused: {why}')
+    try:
+        hint = combine_hint(job, [q for _, q in load_queue()])
+    except Exception:   # noqa: BLE001 - a notice must never block a submission
+        hint = None
+    if hint:
+        print(f'runq: note: {hint}', file=sys.stderr)
+    flat = ' '.join(str(c) for c in (job.get('cmd') or []))
+    if re.search(r'replay-gate(/gate\.py)?\s+(check|golden)|gates/gate\.py\s+(?!--inner)', flat) and '--direct' not in flat and '--now' not in flat:
+        print('runq: warning: replay-gate / gate.py submit runq jobs themselves; copies from before queue-job-combining (11-28) '
+              'do that even inside this job and hold its slot idle. Run them outside runq (they queue their own work), or use a '
+              'copy that has the RUNQ_JOB inline check.', file=sys.stderr)
     os.makedirs(job['out'], exist_ok=True)
     if a.where != 'mac':
         job['where'] = a.where
@@ -3725,6 +4013,14 @@ def cmd_wait(ids, timeout=None):
     return worst
 
 
+def closing_note(ph):
+    h = ph.get('holder')
+    if not h:
+        return ''
+    return (f'; held open by {h.get("name")} ({h.get("id")}), about {h.get("left_s", 0)} s left, closing for '
+            f'{int(time.time() - ph.get("closing_t", time.time()))} s')
+
+
 def cmd_status(_argv):
     ensure_daemon()
     time.sleep(1.2)
@@ -3738,7 +4034,7 @@ def cmd_status(_argv):
     ph = st.get('phase') or {}
     if ph:
         print(f'window: {ph.get("phase")} for {int(time.time() - ph.get("t0", time.time()))} s'
-              f'{" (closing, solo jobs next)" if ph.get("closing") else ""}'
+              f'{" (closing, solo jobs next" + closing_note(ph) + ")" if ph.get("closing") else ""}'
               f'{", " + str(ph.get("solo_started", 0)) + " solo started" if ph.get("phase") == "solo" else ""}')
     ob = st.get('outside_builds') or []
     if ob:
@@ -4145,17 +4441,24 @@ def buildq(argv):
                   file=sys.stderr)
         env = dict(os.environ)
         env.pop('CMAKE_BUILD_PARALLEL_LEVEL', None)
+        slog = os.path.join(D['builds'], f'{os.getpid()}.ccache-stats')
+        env['CCACHE_STATSLOG'] = slog   # per-build hit/miss lines for build-history.tsv (one line per ccache call)
+        t_run, ru0 = time.time(), resource.getrusage(resource.RUSAGE_CHILDREN)
+        repointed = ccache_repoint(cmd, rec, env) if jobserver else None
         if jobserver:
             env['MAKEFLAGS'] = f'-j --jobserver-auth=fifo:{FIFO}'
         pre = None if ship else (lambda: os.nice(15))
         p = subprocess.Popen(cmd, env=env, preexec_fn=pre, start_new_session=True)
+        history_ctx = (t_run, ru0, slog, tokens, repointed)
         wjson(rec, {'pid': os.getpid(), 'child_pid': p.pid, 'cmd': cmd, 'cwd': os.getcwd(), 'tokens': tokens,
                     'jobserver': jobserver, 'registered': registered, 'started': now_s()})
         fcntl.flock(exec_lk, fcntl.LOCK_UN)
         exec_locked = False
         while True:
             try:
-                return p.wait()
+                rc = p.wait()
+                build_history(cmd, history_ctx, rc)
+                return rc
             except KeyboardInterrupt:
                 p.send_signal(signal.SIGINT)
     finally:
@@ -4169,10 +4472,11 @@ def buildq(argv):
         fcntl.flock(lk, fcntl.LOCK_UN)
         os.close(lk)
         os.close(fifo)
-        try:
-            os.unlink(rec)
-        except OSError:
-            pass
+        for f in (rec, os.path.join(D['builds'], f'{os.getpid()}.ccache-stats')):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
 
 
 CCACHE_LAUNCHER = os.path.expanduser('~/Games/Xbox360/bo2-build/ccache/launcher')
@@ -4183,7 +4487,7 @@ def ccache_configure(cmd):
     1. /tmp/ paths become /private/tmp/: ninja runs in the physical dir and ccache's base_dir rewrite only gives the same relative
        paths in every worktree when no /tmp spelling appears anywhere. 2. the ccache launcher goes in as the compiler launcher.
     Skipped for --build, -E, -P, build dirs that already have a CMakeCache.txt (adding a launcher would rebuild them from scratch),
-    explicit launchers, and BUILDQ_NO_CCACHE=1. Stats: ~/Games/Xbox360/bo2-build/ccache/stats"""
+    explicit launchers, and BUILDQ_NO_CCACHE=1. BUILDQ_CCACHE_REPOINT=1 lifts the existing-dir skip. Stats: ~/Games/Xbox360/bo2-build/ccache/stats"""
     if '--build' in cmd or '-E' in cmd or '-P' in cmd or '--install' in cmd or os.environ.get('BUILDQ_NO_CCACHE'):
         return cmd
     if not (os.path.exists(CCACHE_LAUNCHER) and any(a in ('-S', '-B') or a.startswith(('-S', '-B')) for a in cmd[1:])):
@@ -4197,9 +4501,104 @@ def ccache_configure(cmd):
             bdir = out[i + 1]
         elif a.startswith('-B') and len(a) > 2:
             bdir = a[2:]
-    if bdir is None or os.path.exists(os.path.join(os.path.abspath(bdir), 'CMakeCache.txt')):
-        return cmd
+    if bdir is None or (os.path.exists(os.path.join(os.path.abspath(bdir), 'CMakeCache.txt')) and not os.environ.get('BUILDQ_CCACHE_REPOINT')):
+        return cmd  # BUILDQ_CCACHE_REPOINT=1 (owner request only): re-point an existing dir at the cache; it rebuilds once
     return out + [f'-DCMAKE_{l}_COMPILER_LAUNCHER={CCACHE_LAUNCHER}' for l in ('C', 'CXX', 'OBJC', 'OBJCXX')]
+
+
+CCACHE_HISTORY = os.path.expanduser('~/Games/Xbox360/bo2-build/ccache/build-history.tsv')
+CCACHE_REPOINT_LOG = os.path.expanduser('~/Games/Xbox360/bo2-build/ccache/repoint.log')
+REPOINT_MAX = 2   # repoints (= one-time cold rebuilds) in flight at once; a slot is held until that build ends
+
+
+def build_dir_of(cmd):
+    """Build dir of `cmake --build DIR` / `ninja -C DIR` / plain ninja (cwd), absolute and physical, else None."""
+    base = os.path.basename(cmd[0])
+    d = None
+    if base == 'cmake' and '--build' in cmd and cmd.index('--build') + 1 < len(cmd):
+        d = cmd[cmd.index('--build') + 1]
+    elif base == 'ninja':
+        d = cmd[cmd.index('-C') + 1] if '-C' in cmd and cmd.index('-C') + 1 < len(cmd) else os.getcwd()
+    return os.path.realpath(d) if d else None
+
+
+def ccache_repoint(cmd, rec, env):
+    """Adopt the shared compile cache for ANY build dir at its next build (build-cache-adopt, 2026-11-24): if the dir's CMakeCache has no
+    ccache launcher and no compiler of any kind runs in it, reconfigure with the launcher. The first build afterwards is cold, so at most
+    REPOINT_MAX dirs repoint at once (a slot lasts until that buildq exits; other dirs repoint at a later build). Never touches dirs with a
+    foreign launcher, BUILDQ_NO_CCACHE=1, or a failing configure (the build then runs as before). Every action is logged to repoint.log."""
+    if os.environ.get('BUILDQ_NO_CCACHE') or not os.path.exists(CCACHE_LAUNCHER):
+        return None
+    bdir = build_dir_of(cmd)
+    cc = os.path.join(bdir or '', 'CMakeCache.txt')
+    if not bdir or not os.path.exists(cc):
+        return None
+    vals = {}
+    for line in open(cc, errors='replace'):
+        m = re.match(r'(CMAKE_(?:C|CXX|OBJC|OBJCXX)_COMPILER_LAUNCHER|CMAKE_HOME_DIRECTORY):[A-Z]+=(.*)', line)
+        if m:
+            vals[m.group(1)] = m.group(2).strip()
+    cur = {v for k, v in vals.items() if k.endswith('LAUNCHER') and v}
+    src = vals.get('CMAKE_HOME_DIRECTORY')
+    if cur == {CCACHE_LAUNCHER} or (cur and CCACHE_LAUNCHER not in cur) or not src:
+        return None
+    def log(msg):
+        with open(CCACHE_REPOINT_LOG, 'a') as f:
+            f.write(f'{time.strftime("%F %T")} {bdir} {msg}\n')
+    ps = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
+    busy = [l for l in ps if bdir in l and re.search(r'(^|/)(clang(\+\+)?|ninja|cc1|ld|metal\w*)$', l.split(None, 2)[1] if len(l.split(None, 2)) > 1 else '')
+            and l.split()[0] != str(os.getpid())]
+    if busy:
+        log('skip: compiler/ninja running in dir')
+        return None
+    lock = os.path.join(D['builds'], f'repoint-{os.getpid()}.slot')
+    live = 0
+    for f in os.listdir(D['builds']):
+        if f.startswith('repoint-') and f.endswith('.slot'):
+            pid = int(f.split('-')[1].split('.')[0])
+            if alive(pid) and pid != os.getpid():
+                live += 1
+            elif not alive(pid):
+                try:
+                    os.unlink(os.path.join(D['builds'], f))
+                except OSError:
+                    pass
+    if live >= REPOINT_MAX:
+        log(f'defer: {live} repoints in flight')
+        return None
+    open(lock, 'w').close()
+    args = ['cmake', '-S', src, '-B', bdir] + [f'-DCMAKE_{l}_COMPILER_LAUNCHER={CCACHE_LAUNCHER}' for l in ('C', 'CXX', 'OBJC', 'OBJCXX')]
+    r = subprocess.run(args, env=env, capture_output=True, text=True, preexec_fn=lambda: os.nice(15))
+    log(f'repointed rc={r.returncode}' + ('' if r.returncode == 0 else ' ' + (r.stderr or r.stdout)[-300:].replace('\n', ' | ')))
+    if r.returncode != 0:
+        os.unlink(lock)
+        return None
+    return 'repointed'
+
+
+def build_history(cmd, ctx, rc):
+    """One tsv line per finished buildq build: time, dir, tokens, wall, CPU (children user+sys), cache hits/misses from this build's own ccache stats log."""
+    t_run, ru0, slog, tokens, repointed = ctx
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    hits = misses = other = 0
+    try:
+        for line in open(slog, errors='replace'):
+            r = line.split('\t')[-1].strip() if '\t' in line else line.strip()
+            if 'hit' in r:
+                hits += 1
+            elif 'cache_miss' in r or r.endswith('miss'):
+                misses += 1
+            else:
+                other += 1
+    except OSError:
+        pass
+    row = [time.strftime('%F %T'), build_dir_of(cmd) or os.getcwd(), ' '.join(cmd[:3])[:60], tokens, round(time.time() - t_run),
+           round(ru.ru_utime + ru.ru_stime - ru0.ru_utime - ru0.ru_stime), hits, misses, other, repointed or '', rc]
+    new = not os.path.exists(CCACHE_HISTORY)
+    with open(CCACHE_HISTORY, 'a') as f:
+        if new:
+            f.write('time\tdir\tcmd\ttokens\twall_s\tcpu_s\thits\tmisses\tother\trepointed\trc\n')
+        f.write('\t'.join(map(str, row)) + '\n')
 
 
 def strip_jobs(cmd):
@@ -4338,7 +4737,12 @@ def test_phases(bump_waiting):
     assert phase_admits(ord0, False, 5, False, 600, 5, True, False, c)                 # a 10 min game fits a fresh window
     assert not phase_admits(ord0, False, 5, False, 1100, 5, True, False, c)          # a 20 min one (30 min budget) waits for age
     assert not phase_admits(ord0, False, 1100, False, 600, 5, True, False, c)          # ...and nothing long near the end
-    assert phase_admits(ord0, False, 1100, False, 2400, 1900, True, False, c)          # unless it already waited 30 min
+    assert not phase_admits(ord0, False, 1100, False, 2400, 1900, True, False, c)      # ...even aged, not late in the window
+    assert phase_admits(ord0, False, 5, False, 2400, 1900, True, False, c)             # ...it starts at the beginning of the next one
+    assert not phase_admits(ord0, False, 5, False, 1000, 5, True, False, dict(c, ord_window_s=3600, ord_min_s=3600))   # over long_est_cap_s
+    assert phase_admits(closing, False, 1400, False, 60, 5, True, False, c, False, 2000)    # closing window held open: short job fits
+    assert not phase_admits(closing, False, 1400, False, 1500, 5, True, False, c, False, 2000)   # ...a long one does not
+    assert not phase_admits(closing, False, 1400, False, 60, 5, True, False, c, False, 200)      # holder nearly done: flip to solo
     assert phase_admits(ord0, False, 1100, False, 2400, 5, False, False, c)            # no solo waiting: anything
     assert phase_admits(ord0, False, 1100, False, 2400, 5, True, False, c, True)       # long lane: a 40 min job starts anyway
     assert not phase_admits(ord0, False, 1100, False, 2400, 5, True, False, c, False)  # ...unless the lane is full
@@ -4397,6 +4801,21 @@ def main():
         assert 30 in solo_freeze_targets(snap, {1}, {10}, '', prev), 'replay tool frozen on sight'
         snap.append(dict(P(31, 3, 'refxenos run', 'Z'), cpu_s=0.0, elapsed_s=1.0))
         assert 31 not in solo_freeze_targets(snap, {1}, {10}, '', prev), 'zombie skipped'
+        stray = dict(P(40, 1, '/tmp/bo2/app/BO2.app/Contents/MacOS/bo2zm'), cpu_s=0.0, elapsed_s=9000.0)
+        own = dict(P(41, 1, '/Users/x/Games/Launchers/BO2 Zombies.app/Contents/MacOS/bo2zm'), cpu_s=0.0, elapsed_s=9000.0)
+        assert is_stray_test_game(stray) and not is_stray_test_game(own)
+        assert 40 in solo_freeze_targets(snap + [stray], {1}, {10}, '', prev), 'stray test game frozen in solo run'
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:   # unknown-name game: recognised by the rexglue libs beside it
+            md = os.path.join(td, 'New Game.app/Contents/MacOS'); os.makedirs(md)
+            open(os.path.join(md, 'librexruntime.dylib'), 'w').close()
+            for g in ('zzgame', 'gears', 'halo3', 'fallout3', 'ac1', 'me2', 'nfshp', 'nfsmw2012', 'bo1_mp'):
+                assert is_game_proc(P(50, 1, os.path.join(md, g))), g
+            assert not is_game_proc(P(51, 1, os.path.join(md, 'New Game'))), 'launcher stub is not the game'
+            assert not is_game_proc(P(52, 1, '/usr/bin/python3')), 'ordinary process'
+        assert orphan_games([stray, own, snap[9]], [], lambda pid: pid == 40) == [40]
+        assert orphan_games([stray], [40], lambda pid: True) == [], 'live job root owns itself'
+        assert orphan_games([dict(stray, elapsed_s=5.0)], [], lambda pid: True) == [], 'too young'
         print('solo-freeze selection ok', got)
     elif sub == '_test-guardrails':
         # pause past midnight: "07:00" written at 23:00 holds until 07:00 next morning
@@ -4409,6 +4828,15 @@ def main():
         c = {'paused_until': '2026-11-26 07:00', '_mtime': 0}
         assert paused(c, t23) and not paused(c, t23 + 9 * 3600) and not paused({}, t23)
         assert pause_end({'paused_until': 'junk'}) is None and paused({'paused_until': 'junk'}, t23)
+        assert 'runs `runq submit`' in submit_refusal({'cmd': ['sh', '-c', 'x; /b/runq submit -- y']})
+        assert submit_refusal({'cmd': ['sh', '-c', 'runqueue submitted']}) is None
+        # duplicate notices (queue-job-combining): named combined form, never a refusal
+        g = lambda gate, app='/x/nfsmw.app': {'app': app, 'cmd': ['python3', '-I', '/w/tools/gates/gate.py', '--inner', gate, 'nfsmw']}
+        assert 'gate.py all nfsmw' in combine_hint(g('drive'), [g('boot')]) and combine_hint(g('drive'), [g('boot', '/y.app')]) is None
+        rj = lambda n: {'name': 'replay-gate-' + n, 'cmd': ['sh', '-c', 'rexgpu-replay t.xtr']}
+        assert 'ONE runq job' in combine_hint(rj('a'), [rj('b')]) and combine_hint(rj('a'), []) is None
+        bt0 = {'app': '/a.app', 'cmd': ['/b/boot_test.sh', '--route', '/r/ff2w30.route'], 'env': {}}
+        assert 'gate.py loads' in combine_hint(bt0, [dict(bt0, id='q')]) and combine_hint({'cmd': ['ninja']}, [bt0]) is None
         # lane only for game-less jobs
         assert lane_safe({'cmd': ['ninja', '-C', 'x']})
         assert not lane_safe({'app': '/a.app', 'cmd': ['x']}) and not lane_safe({'cmd': ['drv', 'fh1-drive.route']})
@@ -4426,6 +4854,7 @@ def main():
         open(rt, 'w').write('REX_BENCH_FRAMES = 600\n')
         assert submit_refusal({'app': app, 'cmd': [bt, '--route', rt], 'class': CLASSES['bench']}) is None
         assert 'needs a bench route' in submit_refusal({'app': app, 'cmd': ['x'], 'class': CLASSES['bench']})
+        assert submit_refusal({'app': app, 'cmd': ['python3', '/x/gate.py', '--inner', 'bench', 'nfsmw', '--savepoint', 'drive'], 'class': CLASSES['bench']}) is None
         assert 'clock_frame_lock_hz' in submit_refusal({'app': app, 'cmd': ['x'], 'env': {'REX_CLOCK_FRAME_LOCK_HZ': '60'}})
         assert submit_refusal({'app': app, 'cmd': ['x']}) is None
         shutil.rmtree(tmp, ignore_errors=True)
