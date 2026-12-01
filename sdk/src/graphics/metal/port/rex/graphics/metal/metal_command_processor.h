@@ -458,6 +458,7 @@ class MetalCommandProcessor final : public CommandProcessor {
   // the autorelease pool is drained, preventing hangs from deferred
   // deallocation.
   void PrepareForWait() override;
+  void BeforeGuestFenceWrite() override;
   void ReturnFromWait() override;  // [gpu-time-trace] idle-wait timing only
 
   // Use base class WriteRegister - don't override with empty implementation!
@@ -1093,6 +1094,10 @@ class MetalCommandProcessor final : public CommandProcessor {
   bool CanEndSubmissionImmediately();
   void WaitForPendingCompletionHandlers();
   void ProcessCompletedSubmissions();
+  // A memexport draw was issued since the last guest fence write (CP thread).
+  bool memexport_since_fence_ = false;
+  // [fence-readback] guest fence writes / those that waited, logged every 600 frames.
+  uint64_t fence_writes_ = 0, fence_waits_ = 0, fence_log_frame_ = 0;
   void WaitForFrameSlotSubmission(uint64_t awaited_submission);
   void OpenFrameLifetime();
   void InvalidateFrameTransientBindings();
