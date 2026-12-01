@@ -2391,6 +2391,39 @@ void MetalCommandProcessor::FlushCommandBufferAndWait(uint64_t timeout_ns,
   }
 }
 
+void MetalCommandProcessor::BeforeGuestFenceWrite() {
+  // On Xenos memexport data is in RAM before a later fence. Here it reaches
+  // guest RAM only when the command buffer completes. Once the guest sees the
+  // fence it may free or reuse the export target (BO2 zone loader, Town load
+  // faults), and a late readback would then overwrite its new data. So land
+  // the readbacks before storing the fence value.
+  ++fence_writes_;
+  if (frame_current_ >= fence_log_frame_ + 600) {
+    if (fence_log_frame_) {
+      REXLOG_INFO("[fence-readback] {} of {} guest fence writes waited for memexport readback in {} frames",
+                  fence_waits_, fence_writes_, frame_current_ - fence_log_frame_);
+    }
+    fence_log_frame_ = frame_current_;
+    fence_writes_ = fence_waits_ = 0;
+  }
+  if (!memexport_since_fence_) return;
+  memexport_since_fence_ = false;
+  ++fence_waits_;
+  if (!FlushPreparedDrawQueue(PreparedDrawFlushReason::kManual)) {
+    REXLOG_ERROR("Metal: failed to flush prepared draws before a guest fence");
+  }
+  const uint64_t awaited = submission_current_;
+  EndRenderEncoder(RenderEncoderEndReason::kPrepareForWait);
+  FlushCommandBufferAndWait(5000000000ULL, "memexport before guest fence");
+  // The shared event can signal before the completion handler bumps the count.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (completed_command_buffers_.load(std::memory_order_acquire) < awaited &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  ProcessCompletedSubmissions();
+}
+
 void MetalCommandProcessor::PrepareForWait() {
   if (REXCVAR_GET(metal_async_idle_submission)) {
     // Submit before sleeping so guest polling can make forward progress. Use
@@ -5855,6 +5888,9 @@ bool MetalCommandProcessor::IssueDrawImpl(xenos::PrimitiveType primitive_type,
   const auto& vb_bindings = vertex_shader->vertex_bindings();
   bool uses_vertex_fetch = ShaderUsesVertexFetch(*vertex_shader);
   bool memexport_used = memexport_used_vertex || memexport_used_pixel;
+  if (memexport_used && MetalSharedMemory::MemexportReadbackEnabled()) {
+    memexport_since_fence_ = true;
+  }
   MTL::RenderStages memexport_write_stages = MTL::RenderStages(0);
   if (memexport_used_vertex) {
     memexport_write_stages =
