@@ -200,6 +200,7 @@ class Sim(unittest.TestCase):
             process_tree=lambda pid: [pid],
             set_background=lambda pids, on: None,
             set_power_mode=lambda mode: True,
+            read_power_mode=lambda: None,
             read_gauges=lambda: {},
         )
         for name, fn in stubs.items():

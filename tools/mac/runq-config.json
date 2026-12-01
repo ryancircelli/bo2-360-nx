@@ -1,0 +1,19 @@
+{
+ "slots": 5,
+ "idle_cap": 16,
+ "game_cap": 5,
+ "non_speed_parallel": 5,
+ "perf_batch_size": 3,
+ "perf_batch_age_s": 1800,
+ "count_outside_games": false,
+ "perf_hold_max_s": 30,
+ "owner_priority": [
+  "gate",
+  "replay-regression",
+  "savepoint",
+  "savepoint-forza",
+  "detbench",
+  "live"
+ ],
+ "lane_pause_max_s": 1800
+}
