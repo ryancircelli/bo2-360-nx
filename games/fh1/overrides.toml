@@ -1,6 +1,9 @@
 # FH1 manual declarations (our own analysis, evidence per entry).
 # setjmp (0x82A81E80) and longjmp (0x82A81950) are found by the codegen's XDK signatures.
 
+# 4K physical pages from 0xC0000000, no 0xE0000000 fix-up on guest accesses (phys-offset-removal).
+no_phys_alias = true
+
 [functions]
 
 # XAPI fiber functions served by the SDK's host fibers (sdk/src/kernel/crt/threading.cpp).

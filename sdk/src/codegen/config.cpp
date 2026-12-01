@@ -125,6 +125,9 @@ void ApplyToml(const toml::table& toml, RecompilerConfig& cfg, const std::string
             hasBool("abi_poison_checks"), "abi_poison_checks");
   MergeBool(cfg.exactVectorMath, toml["exact_vector_math"].value_or(false),
             hasBool("exact_vector_math"), "exact_vector_math");
+
+  MergeBool(cfg.noPhysAlias, toml["no_phys_alias"].value_or(false), hasBool("no_phys_alias"),
+            "no_phys_alias");
   if (hasBool("is_dll")) {
     cfg.isDll = toml["is_dll"].value_or(false);
   }

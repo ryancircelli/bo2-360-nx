@@ -122,6 +122,11 @@ struct RecompilerConfig {
   /// The PPC instruction tests turn it on.
   bool exactVectorMath = false;
 
+  /// 4K-page physical memory is handed out at 0xC0000000 instead of 0xE0000000, so the generated
+  /// accesses drop the 0xE0000000 page-offset fix-up (REX_PHYS_HOST_OFFSET becomes 0). Sets
+  /// PPCCodegenFlags::no_phys_alias, which Memory reads; the 0xE0000000 view is then no-access.
+  bool noPhysAlias = false;
+
   // === Analysis tuning (optional) ===
   uint32_t maxJumpExtension = 65536;  ///< Max bytes to extend function for jump table targets
   uint32_t dataRegionThreshold = 16;  ///< Consecutive invalid instructions to mark as data region
