@@ -16,6 +16,7 @@ LOG_MARKER = {'gears': re.compile(r'default_checkpoint\.sav')}
 TEXT_MARKER = {'ac1': re.compile(r'press any button to interact|hidden blade|notoriety|synchroni[sz]', re.I)}
 GAMES = RACERS + SHOOTERS + ('fh1', 'nfshp') + tuple(LOG_MARKER) + tuple(TEXT_MARKER)
 MENU = re.compile(r'safe\s*house|resume free roam|select car|career menu|pause menu|leave.*safe|main menu|photo mode|sponsor challenges|resume game|restart level|quit game', re.I)
+TEXT_GAP_S = {'ac1': 900}   # seconds
 NEW_GAMES = ('gears', 'ac1', 'nfsmw2012', 'halo3', 'fallout3', 'me2')
 GAMES += ('halo3', 'fallout3', 'me2')
 FRONTEND = re.compile(r'press.*start|main menu|new game|new campaign|\bgene\b|choose sex|S\.?P\.?E\.?C\.?I\.?A\.?L\.?|strength.*perception|select difficulty|achievements|resume game|memory paused|options', re.I)
@@ -95,6 +96,18 @@ def verify_play(game, out, log):
         ok = [bool(s['state'] and play_state(game, s['words'], log)) for s in active]
         # A lone OCR dropout between two gameplay frames (HUD digits flicker) is tolerated; two in a row or at an edge is not.
         ok = [o or (0 < i < len(ok)-1 and ok[i-1] and ok[i+1]) for i, o in enumerate(ok)]
+        # AC1's tutorial prompts come and go: a text-less stretch of <= GAP_S between two gameplay frames is not a state loss
+        # (an all-empty or edge stretch still fails, so a bare checkpoint log cannot pass).
+        gap = TEXT_GAP_S.get(game, 0)
+        if gap:
+            i = 0
+            while i < len(ok):
+                if ok[i]: i += 1; continue
+                j = i
+                while j < len(ok) and not ok[j]: j += 1
+                if 0 < i and j < len(ok) and active[j]['at'] - active[i-1]['at'] <= gap:
+                    ok[i:j] = [True]*(j-i)
+                i = j
         if len(active) < 3 or not all(ok):
             raise ValueError('menu/cutscene/unknown state in the gameplay interval')
         stamps = [s['at'] for s in active]

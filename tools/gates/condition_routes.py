@@ -151,6 +151,7 @@ class Runner:
         current = self.snapshot()
         unhandled, previous_text = 0, None
         camera_failures = 0
+        answered = set()
         while self.game.alive() and time.monotonic() < deadline:
             completed = {m['name'] for m in self.milestones}
             required = set(self.driving.REQUIRED_MILESTONES.get(self.recipe['game'], {}))
@@ -159,6 +160,8 @@ class Runner:
                 # start the two-minute interval until the camera answers both ways.
                 ready = True
                 for kind, sign in (('camera-left', 1), ('camera-right', -1)):
+                    if kind in answered and self.recipe.get('camera_independent'):
+                        continue
                     try:
                         after = self.trial(kind, self.recipe['controls'][kind])
                     except RuntimeError:
@@ -169,12 +172,14 @@ class Runner:
                     shift, confidence = horizontal_motion(trial['before'], trial['after'], self.recipe['game'])
                     if shift * sign < 1 or confidence < 1.08:
                         ready = False
+                    else:
+                        answered.add(kind)   # camera_independent: each direction need only answer once before the play window (the verifier still wants 2 each)
                     current = after
                 if ready:
                     return current
                 camera_failures += 1
-                if camera_failures >= 10:
-                    raise RuntimeError('gameplay prerequisites seen but camera did not respond to ten paired probes')
+                if camera_failures >= self.recipe.get('camera_probe_pairs', 10):
+                    raise RuntimeError('gameplay prerequisites seen but camera did not respond to paired probes')
             joined = ' '.join(w['text'] for w in current['words'])
             rule = next((r for r in self.recipe['navigation'] if re.search(r['text'], joined, re.I) and not r.get('_done')), None)
             if rule:
@@ -208,6 +213,15 @@ class Runner:
                     self.save()
         raise RuntimeError('navigation timed out without a verified gameplay state')
 
+    def camera_proven(self, since=0):
+        """Both camera directions answered correctly at least twice (the verifier's own rule), so a noisy stretch earns extra trials."""
+        ok = {'camera-left': 0, 'camera-right': 0}
+        for t in self.trials:
+            if t['kind'] in ok and t['started'] >= since:
+                shift, conf = horizontal_motion(t['before'], t['after'], self.recipe['game'])
+                ok[t['kind']] += (self.driving.scene_change(t['before'], t['after']) or 0) >= 4 and conf >= 1.08 and shift * (1 if t['kind'] == 'camera-left' else -1) >= 1
+        return min(ok.values()) >= 2
+
     def trial(self, kind, command):
         before = self.snapshot()
         # a control may be a list (steer + throttle for chase-cam racers); the first entry names the trial
@@ -224,8 +238,11 @@ class Runner:
         self.trials.append(dict(kind=kind, command=command, before=before['path'], after=after['path'],
                                 started=before['at'], ended=after['at']))
         self.save()
-        for _ in range(4):  # one OCR dropout must not end a run; a real state loss persists
+        for _ in range(self.recipe.get('state_retries', 4)):  # one OCR dropout must not end a run; a real state loss persists
             if after['state']: break
+            ub = self.recipe.get('unblock')   # e.g. ac1's 'WAITING FOR INPUT' memory screen needs a button
+            if ub and re.search(ub['text'], ' '.join(w['text'] for w in after['words']), re.I) and self.game.alive():
+                self.command(ub['command'])
             after = self.snapshot()
         if not after['state']:
             raise RuntimeError(f'lost gameplay state after {kind}')
@@ -246,7 +263,7 @@ class Runner:
             deadline = time.monotonic() + self.recipe.get('play_timeout_s', 480)
             last = start
             cycles = 0
-            while last['at'] - start['at'] < 125 and time.monotonic() < deadline:
+            while (last['at'] - start['at'] < 125 or not self.camera_proven(start['at'])) and time.monotonic() < deadline:
                 movement = self.recipe['controls'].get('movement-alternate',self.recipe['controls']['movement']) if cycles % 2 else self.recipe['controls']['movement']
                 last = self.trial('movement', movement)
                 for direction in ('camera-left', 'camera-right'):
