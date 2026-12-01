@@ -210,9 +210,13 @@ class Runner:
 
     def trial(self, kind, command):
         before = self.snapshot()
-        self.command(command)
+        # a control may be a list (steer + throttle for chase-cam racers); the first entry names the trial
+        cmds = [command] if isinstance(command, str) else command
+        command = cmds[0]
+        for c in cmds:
+            self.command(c)
         sign = (1 if kind == 'camera-left' else -1) if kind.startswith('camera-') else None
-        after = self.wait_for(before, timeout=2 if sign is not None else 8, change=4, motion_sign=sign)
+        after = self.wait_for(before, timeout=self.recipe.get('camera_timeout_s', 2) if sign is not None else 8, change=4, motion_sign=sign)
         self.command('stick l off')
         self.command('stick r off')
         self.command('trigger r off')
