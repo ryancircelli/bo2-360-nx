@@ -191,6 +191,34 @@ add_executable(sha512_selfcheck crypto/sha512_selfcheck.cpp)
 target_include_directories(sha512_selfcheck PRIVATE ${PROJECT_SOURCE_DIR}/src/kernel/xboxkrnl)
 add_test(NAME sha512_selfcheck COMMAND sha512_selfcheck)
 
+add_executable(kernel_backfill_tests
+    kernel/stub_backfill_test.cpp
+    kernel/gather_write_test.cpp
+    kernel/rtl_conversion_test.cpp
+    kernel/ke_timer_test.cpp
+    kernel/ob_query_test.cpp
+    kernel/ke_misc_backfill_test.cpp)
+target_link_libraries(kernel_backfill_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(kernel_backfill_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
+add_test(NAME kernel_backfill_tests COMMAND kernel_backfill_tests)
+add_executable(xam_nui_tests kernel/xam_nui_test.cpp)
+target_link_libraries(xam_nui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_nui_tests COMMAND xam_nui_tests)
+
+add_executable(xam_show_ui_tests kernel/xam_show_ui_test.cpp)
+target_link_libraries(xam_show_ui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_show_ui_tests COMMAND xam_show_ui_tests)
+
+add_executable(xam_device_output_tests kernel/xam_device_output_test.cpp)
+target_link_libraries(xam_device_output_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_device_output_tests COMMAND xam_device_output_tests)
+
+add_executable(rtl_raise_status_tests kernel/rtl_raise_status_test.cpp)
+target_link_libraries(rtl_raise_status_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(rtl_raise_status_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
+add_test(NAME rtl_raise_status_tests COMMAND rtl_raise_status_tests)
 add_executable(xmemory_heap_tests system/xmemory_heap_test.cpp)
 target_link_libraries(xmemory_heap_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 set_target_properties(xmemory_heap_tests PROPERTIES
@@ -211,6 +239,15 @@ set_target_properties(keyboard_answer_tests PROPERTIES
 )
 add_test(NAME keyboard_answer_tests COMMAND keyboard_answer_tests)
 
+
+add_executable(md5_selfcheck crypto/md5_selfcheck.cpp)
+target_include_directories(md5_selfcheck PRIVATE ${PROJECT_SOURCE_DIR}/src/kernel/xboxkrnl)
+add_test(NAME md5_selfcheck COMMAND md5_selfcheck)
+
+add_executable(kernel_crypt_tests kernel/crypt_test.cpp)
+target_include_directories(kernel_crypt_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(kernel_crypt_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME kernel_crypt_tests COMMAND kernel_crypt_tests)
 add_executable(guest_exception_tests kernel/guest_exception_test.cpp)
 target_link_libraries(guest_exception_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 set_target_properties(guest_exception_tests PROPERTIES
@@ -234,6 +271,30 @@ target_include_directories(guest_stack_range_tests PRIVATE ${PROJECT_SOURCE_DIR}
 target_link_libraries(guest_stack_range_tests PRIVATE rex::core Catch2::Catch2WithMain)
 add_test(NAME guest_stack_range_tests COMMAND guest_stack_range_tests)
 
+add_executable(xam_info_tests kernel/xam_info_test.cpp)
+target_include_directories(xam_info_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(xam_info_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_info_tests COMMAND xam_info_tests)
+
+add_executable(kernel_stub_returns_tests kernel/stub_returns_test.cpp)
+target_include_directories(kernel_stub_returns_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(kernel_stub_returns_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME kernel_stub_returns_tests COMMAND kernel_stub_returns_tests)
+
+add_executable(net_socket_tests kernel/net_socket_test.cpp)
+target_include_directories(net_socket_tests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(net_socket_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME net_socket_tests COMMAND net_socket_tests)
+
+add_executable(xhttp_url_tests kernel/xhttp_url_test.cpp)
+target_include_directories(xhttp_url_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(xhttp_url_tests PRIVATE Catch2::Catch2WithMain)
+add_test(NAME xhttp_url_tests COMMAND xhttp_url_tests)
+
+add_executable(stub_families_tests kernel/stub_families_test.cpp)
+target_include_directories(stub_families_tests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(stub_families_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME stub_families_tests COMMAND stub_families_tests)
 add_executable(xevent_tests system/xevent_test.cpp)
 target_include_directories(xevent_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(xevent_tests PRIVATE rexruntime Catch2::Catch2WithMain)

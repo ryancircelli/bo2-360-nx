@@ -15,6 +15,7 @@
 #include <rex/kernel/xam/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
+#include "../quiet_return.h"
 #include <rex/types.h>
 #include <rex/runtime.h>
 #include <rex/system/kernel_state.h>
@@ -187,6 +188,33 @@ i32 XamUserGetDeviceContext_entry(u32 user_index, u32 unk, mapped_u32 out_ptr) {
   return result;
 }
 
+// Skylanders-portal raw I/O. Ported from xenia-canary xam_input.cc (BSD): argument validation is
+// kept; we emulate no portal, so a valid call fails with DEVICE_NOT_CONNECTED.
+static constexpr u32 kPortalBufferSize = 0x20;
+static u32 NonControllerRawEx(u32 device_id, mapped_u32 buffer_ptr, mapped_u32 length_ptr,
+                              bool needs_state_ptr, mapped_u16 state_ptr) {
+  if (device_id != 5 && device_id != 6) return X_ERROR_INVALID_PARAMETER;
+  if (!buffer_ptr || !length_ptr || (needs_state_ptr && !state_ptr)) return X_ERROR_INVALID_PARAMETER;
+  if (*length_ptr == 0 || *length_ptr > kPortalBufferSize) return X_ERROR_INVALID_PARAMETER;
+  return X_ERROR_DEVICE_NOT_CONNECTED;
+}
+u32 XamInputNonControllerGetRawEx_entry(u32 device_id, mapped_u32 buffer_ptr,
+                                        mapped_u32 length_ptr, mapped_u16 state_ptr) {
+  return NonControllerRawEx(device_id, buffer_ptr, length_ptr, true, state_ptr);
+}
+u32 XamInputNonControllerGetRaw_entry(mapped_u16 state_ptr, mapped_u32 length_ptr,
+                                      mapped_u32 buffer_ptr) {
+  return NonControllerRawEx(5, buffer_ptr, length_ptr, true, state_ptr);
+}
+u32 XamInputNonControllerSetRawEx_entry(u32 device_id, mapped_u32 buffer_ptr, u32 length) {
+  if (device_id != 5 && device_id != 6) return X_ERROR_INVALID_PARAMETER;
+  if (!buffer_ptr || !length || length > kPortalBufferSize) return X_ERROR_INVALID_PARAMETER;
+  return X_ERROR_DEVICE_NOT_CONNECTED;
+}
+u32 XamInputNonControllerSetRaw_entry(u32 length, mapped_u32 buffer_ptr) {
+  return XamInputNonControllerSetRawEx_entry(5, buffer_ptr, length);
+}
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace rex
@@ -202,25 +230,25 @@ REX_EXPORT(__imp__XamInputGetKeystroke, rex::kernel::xam::XamInputGetKeystroke_e
 REX_EXPORT(__imp__XamInputGetKeystrokeEx, rex::kernel::xam::XamInputGetKeystrokeEx_entry)
 REX_EXPORT(__imp__XamUserGetDeviceContext, rex::kernel::xam::XamUserGetDeviceContext_entry)
 
-REX_EXPORT_STUB(__imp__XamInputControl);
-REX_EXPORT_STUB(__imp__XamInputEnableAutobind);
-REX_EXPORT_STUB(__imp__XamInputGetDeviceStats);
-REX_EXPORT_STUB(__imp__XamInputGetFailedConnectionOrBind);
-REX_EXPORT_STUB(__imp__XamInputGetKeyLocks);
-REX_EXPORT_STUB(__imp__XamInputGetKeystrokeHud);
-REX_EXPORT_STUB(__imp__XamInputGetKeystrokeHudEx);
-REX_EXPORT_STUB(__imp__XamInputGetUserVibrationLevel);
-REX_EXPORT_STUB(__imp__XamInputNonControllerGetRaw);
-REX_EXPORT_STUB(__imp__XamInputNonControllerGetRawEx);
-REX_EXPORT_STUB(__imp__XamInputNonControllerSetRaw);
-REX_EXPORT_STUB(__imp__XamInputNonControllerSetRawEx);
+REX_EXPORT_STUB_RETURN(__imp__XamInputControl, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputEnableAutobind, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetDeviceStats, 0x48F);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetFailedConnectionOrBind, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetKeyLocks, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetKeystrokeHud, 0x10D2);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetKeystrokeHudEx, 0x10D2);
+REX_EXPORT_STUB_RETURN(__imp__XamInputGetUserVibrationLevel, 0);
+REX_EXPORT(__imp__XamInputNonControllerGetRaw, rex::kernel::xam::XamInputNonControllerGetRaw_entry)
+REX_EXPORT(__imp__XamInputNonControllerGetRawEx, rex::kernel::xam::XamInputNonControllerGetRawEx_entry)
+REX_EXPORT(__imp__XamInputNonControllerSetRaw, rex::kernel::xam::XamInputNonControllerSetRaw_entry)
+REX_EXPORT(__imp__XamInputNonControllerSetRawEx, rex::kernel::xam::XamInputNonControllerSetRawEx_entry)
 REX_EXPORT_STUB_RETURN(__imp__XamInputRawState, 0x48F);
-REX_EXPORT_STUB(__imp__XamInputResetLayoutKeyboard);
-REX_EXPORT_STUB(__imp__XamInputSendStayAliveRequest);
-REX_EXPORT_STUB(__imp__XamInputSendXenonButtonPress);
-REX_EXPORT_STUB(__imp__XamInputSetKeyLocks);
-REX_EXPORT_STUB(__imp__XamInputSetKeyboardTranslationHud);
-REX_EXPORT_STUB(__imp__XamInputSetLayoutKeyboard);
-REX_EXPORT_STUB(__imp__XamInputSetMinMaxAuthDelay);
-REX_EXPORT_STUB(__imp__XamInputSetTextMessengerIndicator);
-REX_EXPORT_STUB(__imp__XamInputToggleKeyLocks);
+REX_EXPORT_STUB_RETURN(__imp__XamInputResetLayoutKeyboard, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSendStayAliveRequest, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSendXenonButtonPress, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSetKeyLocks, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSetKeyboardTranslationHud, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSetLayoutKeyboard, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSetMinMaxAuthDelay, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputSetTextMessengerIndicator, 0);
+REX_EXPORT_STUB_RETURN(__imp__XamInputToggleKeyLocks, 0);

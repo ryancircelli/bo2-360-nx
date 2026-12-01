@@ -22,6 +22,7 @@
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
+#include "../quiet_return.h"
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/system/info/file.h>
@@ -579,6 +580,16 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
   return result;
 }
 
+// Deletes the file named by the attributes through the VFS (documented NT behaviour).
+u32 NtDeleteFile_entry(ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs) {
+  if (!object_attrs) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto object_name = REX_KERNEL_MEMORY()->TranslateVirtual<X_ANSI_STRING*>(object_attrs->name_ptr);
+  auto path = util::TranslateAnsiPath(REX_KERNEL_MEMORY(), object_name);
+  return REX_KERNEL_FS()->DeletePath(path) ? X_STATUS_SUCCESS : X_STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
 u32 NtOpenFile_entry(mapped_u32 handle_out, u32 desired_access,
                      ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attributes,
                      ppc_ptr_t<X_IO_STATUS_BLOCK> io_status_block, u32 open_options) {
@@ -816,6 +827,74 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, mapped_void apc_r
     ev->Set(0, false);
   }
 
+  return result;
+}
+
+// All file I/O completes synchronously, so there is never a pending request to cancel.
+u32 NtCancelIoFile_entry(u32 file_handle, ppc_ptr_t<X_IO_STATUS_BLOCK> io_status_block) {
+  if (!REX_KERNEL_OBJECTS()->LookupObject<XFile>(file_handle)) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (io_status_block) {
+    io_status_block->status = X_STATUS_SUCCESS;
+    io_status_block->information = 0;
+  }
+  return X_STATUS_SUCCESS;
+}
+
+// Xbox FILE_SEGMENT_ELEMENT entries are 32-bit guest pointers (Xenia ReadScatter),
+// unlike the desktop Win32 union. Stage pages into one guest buffer so XFile::Write
+// performs one locked request and emits exactly one completion notification.
+u32 NtWriteFileGather_entry(u32 file_handle, u32 event_handle, u32 apc_routine,
+                            mapped_void apc_context, ppc_ptr_t<X_IO_STATUS_BLOCK> io_status_block,
+                            mapped_u32 segment_array, u32 length, mapped_u64 byte_offset_ptr) {
+  auto ev = REX_KERNEL_OBJECTS()->LookupObject<XEvent>(event_handle);
+  auto file = REX_KERNEL_OBJECTS()->LookupObject<XFile>(file_handle);
+  X_STATUS result = X_STATUS_SUCCESS;
+  if ((event_handle && !ev) || !file) {
+    result = X_STATUS_INVALID_HANDLE;
+  } else if (length && !segment_array) {
+    result = X_STATUS_INVALID_PARAMETER;
+  }
+
+  uint32_t written = 0;
+  if (XSUCCEEDED(result)) {
+    auto* memory = REX_KERNEL_MEMORY();
+    const uint32_t staging_address = length ? memory->SystemHeapAlloc(length) : 0;
+    if (length && !staging_address) {
+      result = X_STATUS_NO_MEMORY;
+    } else {
+      auto release = [memory, staging_address](uint8_t*) {
+        if (staging_address) memory->SystemHeapFree(staging_address);
+      };
+      std::unique_ptr<uint8_t, decltype(release)> staging(
+          length ? memory->TranslateVirtual(staging_address) : nullptr, release);
+      for (uint32_t offset = 0; offset < length;) {
+        const uint32_t bytes = std::min(4096u, length - offset);
+        std::memcpy(staging.get() + offset,
+                    memory->TranslateVirtual(segment_array[offset / 4096]), bytes);
+        offset += bytes;
+      }
+      result = file->Write(staging_address, length,
+                           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : uint64_t(-1),
+                           &written, apc_context.guest_address());
+      if (io_status_block) {
+        io_status_block->status = result;
+        io_status_block->information = written;
+      }
+      if ((apc_routine & ~1u) && apc_context) {
+        XThread::GetCurrentThread()->EnqueueApc(apc_routine & ~1u, apc_context.guest_address(),
+                                               io_status_block.guest_address(), 0);
+      }
+      if (ev) ev->Set(0, false);
+      // Match NtWriteFile's synchronous implementation of asynchronous handles.
+      return file->is_synchronous() ? result : X_STATUS_PENDING;
+    }
+  }
+  if (io_status_block) {
+    io_status_block->status = result;
+    io_status_block->information = 0;
+  }
   return result;
 }
 
@@ -1112,6 +1191,38 @@ u32 NtOpenSymbolicLinkObject_entry(mapped_u32 handle_out,
   return X_STATUS_SUCCESS;
 }
 
+// Registers `\??\X:` -> target in the VFS link table, the same table ObCreateSymbolicLink fills.
+// shortcut: the link outlives its handle (as if OBJ_PERMANENT); unregister on last close if a title
+// relies on temporary links.
+u32 NtCreateSymbolicLinkObject_entry(mapped_u32 handle_out,
+                                     ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs,
+                                     ppc_ptr_t<X_ANSI_STRING> target_ptr) {
+  if (!object_attrs || !target_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto object_name = REX_KERNEL_MEMORY()->TranslateVirtual<X_ANSI_STRING*>(object_attrs->name_ptr);
+  auto path = rex::string::utf8_canonicalize_guest_path(
+      util::TranslateAnsiPath(REX_KERNEL_MEMORY(), object_name));
+  auto target = rex::string::utf8_canonicalize_guest_path(
+      util::TranslateAnsiPath(REX_KERNEL_MEMORY(), target_ptr));
+  if (rex::string::utf8_starts_with(path, "\\??\\")) {
+    path = path.substr(4);  // Strip the full qualifier (IsValidPath rejects '?')
+  }
+  if (!IsValidPath(path, false)) {
+    return X_STATUS_OBJECT_NAME_INVALID;
+  }
+  if (!REX_KERNEL_FS()->RegisterSymbolicLink(path, target)) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
+  object_ref<XSymbolicLink> symlink(new XSymbolicLink(REX_KERNEL_STATE()));
+  symlink->Initialize(path, target);
+  if (handle_out) {
+    *handle_out = symlink->handle();
+  }
+  return X_STATUS_SUCCESS;
+}
+
 // https://docs.microsoft.com/en-us/windows/win32/devnotes/ntquerysymboliclinkobject
 u32 NtQuerySymbolicLinkObject_entry(u32 handle, ppc_ptr_t<X_ANSI_STRING> target) {
   auto symlink = REX_KERNEL_OBJECTS()->LookupObject<XSymbolicLink>(handle);
@@ -1127,13 +1238,18 @@ u32 NtQuerySymbolicLinkObject_entry(u32 handle, ppc_ptr_t<X_ANSI_STRING> target)
   return X_STATUS_SUCCESS;
 }
 
+// No file-system cache is modelled; the count is only remembered so Get returns the last Set
+// (stub-noref research spec row 12).
+static std::atomic<uint32_t> fsc_cache_element_count{0};
+
 u32 FscGetCacheElementCount_entry(u32 r3) {
-  return 0;
+  return fsc_cache_element_count.load();
 }
 
 u32 FscSetCacheElementCount_entry(u32 unk_0, u32 unk_1) {
   // unk_0 = 0
   // unk_1 looks like a count? in what units? 256 is a common value
+  fsc_cache_element_count = unk_1;
   return X_STATUS_SUCCESS;
 }
 
@@ -1235,6 +1351,7 @@ REX_EXPORT(__imp__NtRemoveIoCompletion, rex::kernel::xboxkrnl::NtRemoveIoComplet
 REX_EXPORT(__imp__NtQueryFullAttributesFile, rex::kernel::xboxkrnl::NtQueryFullAttributesFile_entry)
 REX_EXPORT(__imp__NtQueryDirectoryFile, rex::kernel::xboxkrnl::NtQueryDirectoryFile_entry)
 REX_EXPORT(__imp__NtFlushBuffersFile, rex::kernel::xboxkrnl::NtFlushBuffersFile_entry)
+REX_EXPORT(__imp__NtCreateSymbolicLinkObject, rex::kernel::xboxkrnl::NtCreateSymbolicLinkObject_entry)
 REX_EXPORT(__imp__NtOpenSymbolicLinkObject, rex::kernel::xboxkrnl::NtOpenSymbolicLinkObject_entry)
 REX_EXPORT(__imp__NtQuerySymbolicLinkObject, rex::kernel::xboxkrnl::NtQuerySymbolicLinkObject_entry)
 REX_EXPORT(__imp__FscGetCacheElementCount, rex::kernel::xboxkrnl::FscGetCacheElementCount_entry)
@@ -1249,36 +1366,37 @@ REX_EXPORT(__imp__IoSynchronousDeviceIoControlRequest,
 REX_EXPORT(__imp__StfsCreateDevice, rex::kernel::xboxkrnl::StfsCreateDevice_entry)
 REX_EXPORT(__imp__StfsControlDevice, rex::kernel::xboxkrnl::StfsControlDevice_entry)
 
-REX_EXPORT_STUB(__imp__IoAcquireDeviceObjectLock);
-REX_EXPORT_STUB(__imp__IoAllocateIrp);
-REX_EXPORT_STUB(__imp__IoBuildAsynchronousFsdRequest);
-REX_EXPORT_STUB(__imp__IoBuildDeviceIoControlRequest);
-REX_EXPORT_STUB(__imp__IoBuildSynchronousFsdRequest);
-REX_EXPORT_STUB(__imp__IoCallDriver);
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoAcquireDeviceObjectLock);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoAllocateIrp, 0);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoBuildAsynchronousFsdRequest, 0);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoBuildDeviceIoControlRequest, 0);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoBuildSynchronousFsdRequest, 0);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoCallDriver, 0xC0000010);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
 REX_EXPORT_STUB_RETURN(__imp__IoCheckShareAccess, 0);
-REX_EXPORT_STUB(__imp__IoCompleteRequest);
-REX_EXPORT_STUB(__imp__IoCreateFile);
-REX_EXPORT_STUB(__imp__IoDeleteDevice);
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoCompleteRequest);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+// IoCreateFile = NtCreateFile plus a trailing driver-flags arg, which we ignore.
+REX_EXPORT(__imp__IoCreateFile, rex::kernel::xboxkrnl::NtCreateFile_entry)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoDeleteDevice);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
 REX_EXPORT_STUB_RETURN(__imp__IoDismountVolume, 0);
-REX_EXPORT_STUB(__imp__IoFreeIrp);
-REX_EXPORT_STUB(__imp__IoInitializeIrp);
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoFreeIrp);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoInitializeIrp);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
 REX_EXPORT_STUB_RETURN(__imp__IoInvalidDeviceRequest, 0xC0000010);
-REX_EXPORT_STUB(__imp__IoQueueThreadIrp);
-REX_EXPORT_STUB(__imp__IoReleaseDeviceObjectLock);
-REX_EXPORT_STUB(__imp__IoRemoveShareAccess);
-REX_EXPORT_STUB(__imp__IoSetIoCompletion);
-REX_EXPORT_STUB(__imp__IoSetShareAccess);
-REX_EXPORT_STUB(__imp__IoStartNextPacket);
-REX_EXPORT_STUB(__imp__IoStartNextPacketByKey);
-REX_EXPORT_STUB(__imp__IoStartPacket);
-REX_EXPORT_STUB(__imp__IoSynchronousFsdRequest);
-REX_EXPORT_STUB(__imp__NtDeleteFile);
-REX_EXPORT_STUB(__imp__NtSetSystemTime);
-REX_EXPORT_STUB_RETURN(__imp__NtWriteFileGather, 0xC0000002);
-REX_EXPORT_STUB(__imp__IoAcquireCancelSpinLock);
-REX_EXPORT_STUB(__imp__IoReleaseCancelSpinLock);
-REX_EXPORT_STUB_RETURN(__imp__NtCancelIoFile, 0);
-REX_EXPORT_STUB(__imp__NtCancelIoFileEx);
-REX_EXPORT_STUB(__imp__SvodCreateDevice);
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoQueueThreadIrp);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoReleaseDeviceObjectLock);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoRemoveShareAccess);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoSetIoCompletion, 0xC0000001);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoSetShareAccess);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoStartNextPacket);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoStartNextPacketByKey);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoStartPacket);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__IoSynchronousFsdRequest, 0xC0000010);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT(__imp__NtDeleteFile, rex::kernel::xboxkrnl::NtDeleteFile_entry)
+REX_EXPORT_QUIET_RETURN(__imp__NtSetSystemTime, 0xC0000061);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT(__imp__NtWriteFileGather, rex::kernel::xboxkrnl::NtWriteFileGather_entry)
+REX_EXPORT_QUIET_RETURN(__imp__IoAcquireCancelSpinLock, 0);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__IoReleaseCancelSpinLock);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT(__imp__NtCancelIoFile, rex::kernel::xboxkrnl::NtCancelIoFile_entry)
+REX_EXPORT_QUIET_RETURN(__imp__NtCancelIoFileEx, 0xC0000225);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
+REX_EXPORT_QUIET_RETURN(__imp__SvodCreateDevice, 0xC0000001);  // round-2 spec: deliberate return (behaviour unknown/not modelled)
 
-REX_EXPORT_STUB(__imp__SataCdRomRecordReset);
+REX_EXPORT_QUIET_PASSTHROUGH(__imp__SataCdRomRecordReset);  // round-2 spec: deliberate return (behaviour unknown/not modelled)

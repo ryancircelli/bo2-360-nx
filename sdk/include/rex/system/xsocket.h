@@ -13,6 +13,8 @@
 #include <atomic>
 #include <cstring>
 #include <queue>
+#include <functional>
+#include <thread>
 
 #include <rex/math.h>
 #include <rex/platform.h>
@@ -123,6 +125,12 @@ class XSocket : public XObject {
 
   // The socket's local address as the guest sees it (its own bound port, not the remapped host port).
   X_STATUS GetName(XSOCKADDR_IN* out_name);
+  X_STATUS GetPeerName(XSOCKADDR_IN* out_name);
+  // Owns one pending nonblocking receive; cancel joins before native close.
+  bool StartReceive(std::function<bool(bool)> receive);
+  void CancelReceive();
+  bool ReceivePending() const { return !receive_done_.load(std::memory_order_acquire); }
+  bool is_datagram() const { return type_ == X_SOCK_DGRAM; }
   X_STATUS GetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t* optlen);
   // Save points: a new host socket with the same kind, options and bound port (queued packets are dropped).
   bool Save(stream::ByteStream* stream) override;
@@ -158,14 +166,17 @@ class XSocket : public XObject {
 
  private:
   XSocket(KernelState* kernel_state, uint64_t native_handle);
+  std::mutex receive_mutex_;
+  std::jthread receive_thread_;
+  std::atomic<bool> receive_done_{true};
   uint64_t native_handle_ = -1;
   // Switch: until when recv/recvfrom answer EWOULDBLOCK without asking (xsocket.cpp, the idle
   // window); 0 = ask.
   std::atomic<int64_t> idle_until_ns_{0};
 
-  AddressFamily af_;    // Address family
-  Type type_;           // Type (DGRAM/Stream/etc)
-  Protocol proto_;      // Protocol (TCP/UDP/etc)
+  AddressFamily af_ = X_AF_INET;    // Address family
+  Type type_ = X_SOCK_STREAM;           // Type (DGRAM/Stream/etc)
+  Protocol proto_ = X_IPPROTO_TCP;      // Protocol (TCP/UDP/etc)
   bool secure_ = true;  // Secure socket (encryption enabled)
 
   bool bound_ = false;  // Explicitly bound to an IP address?
