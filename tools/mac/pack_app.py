@@ -386,6 +386,11 @@ def pack(a):
                 raise SystemExit(f'no {f} in {shaders}')
     elif not a.allow_missing_shaders and not (a.game_manifest and not a.game_manifest.get('shaders', True)):
         raise SystemExit('--shaders is required (or --allow-missing-shaders for a test pack)')
+    if a.shader_seed and not any(f.name == 'shader_seed' for f in shader_files):
+        seed = Path(a.shader_seed).resolve()
+        if seed.name != 'shader_seed' or not any(seed.glob('*.metal.xpso')):
+            raise SystemExit(f'--shader-seed {seed}: needs a folder named shader_seed with <title>.metal.xpso + .xsh (tools/mac/shader_seed.py)')
+        shader_files.append(seed)
     data = Path(a.data).resolve() if a.data else None
     if a.data_mode == 'clone' and not data:
         raise SystemExit('--data-mode clone needs --data')
@@ -575,6 +580,8 @@ def parse(argv):
     ap.add_argument('--extra-file', action='append', help='an extra file to place beside the executable (repeatable)')
     ap.add_argument('--shaders', help='folder with bo2zm_shaders.spvpack (and .spvidx)')
     ap.add_argument('--allow-missing-shaders', action='store_true', help='test packs only')
+    ap.add_argument('--shader-seed', help='a shader_seed folder (tools/mac/shader_seed.py) to ship for a game without --shaders: '
+                    'its pipelines are created at start-up, so a first launch does not skip draws while they compile')
     ap.add_argument('--data', help='data folder (game/, update/, content/)')
     ap.add_argument('--data-mode', choices=('clone', 'external'), default=None)
     ap.add_argument('--data-path', help='external mode: data folder baked into Info.plist (BO2DataPath)')

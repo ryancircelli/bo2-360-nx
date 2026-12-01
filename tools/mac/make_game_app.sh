@@ -66,5 +66,9 @@ if [ "$INSTALL" = 1 ]; then
   mkdir -p "$HOME/Games/Launchers"
 fi
 OUT_APP="${OUT_APP:-${REX_APP_DIR:-$BDIR}/$NAME.app}"
-echo "== pack $OUT_APP"
-"$PY" -I "$ROOT/tools/mac/pack_app.py" --game "$GAME" --build "$BDIR" --out "$OUT_APP"
+# Recorded shader seed (game-derived, kept outside the repo; make one with tools/mac/shader_seed.py from any run's
+# support/cache): shipped when present so a first launch creates those pipelines at start-up instead of skipping draws.
+SEED="${REX_SHADER_SEEDS:-$HOME/Games/Xbox360/bo2-build/shader-seeds}/$GAME/shader_seed"
+SEEDARG=(); [ -d "$SEED" ] && SEEDARG=(--shader-seed "$SEED")
+echo "== pack $OUT_APP${SEEDARG[*]+ (seed $SEED)}"
+"$PY" -I "$ROOT/tools/mac/pack_app.py" --game "$GAME" --build "$BDIR" --out "$OUT_APP" ${SEEDARG[@]+"${SEEDARG[@]}"}
