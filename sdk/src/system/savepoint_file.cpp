@@ -11,6 +11,7 @@
  * copy (marked GPU-written), as in the live process. Function tables (host pointers) are written but never loaded.
  */
 
+#include <rex/system/bench.h>
 #include <rex/system/savepoint.h>
 
 #include <atomic>
@@ -1415,6 +1416,7 @@ bool LoadSavepointFile(const std::string& path) {
               "{:.1f} ms, total {:.1f} ms",
               path, frame, bytes >> 20, region_count, restored_objects, threads.size(), Ms(t0, t1),
               Ms(t0, Clock::now()));
+  rex::bench::Arm("savepoint restored");  // a bench from a save point: the window starts bench_warmup_frames after the load
   if (std::getenv("REX_SAVEPOINT_DIAG")) {
     // What every guest thread is doing every 15 s for 90 s: a blocked import keeps its arguments in the context.
     std::thread([] {
