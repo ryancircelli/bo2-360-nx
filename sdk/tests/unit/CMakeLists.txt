@@ -66,6 +66,11 @@ target_include_directories(thread_suspend_tests PRIVATE ${PROJECT_SOURCE_DIR}/in
 target_link_libraries(thread_suspend_tests PRIVATE rex::core Catch2::Catch2WithMain)
 add_test(NAME thread_suspend_tests COMMAND thread_suspend_tests)
 
+add_executable(wait_rewind_tests core/wait_rewind_test.cpp)
+target_include_directories(wait_rewind_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(wait_rewind_tests PRIVATE rex::core Catch2::Catch2WithMain)
+add_test(NAME wait_rewind_tests COMMAND wait_rewind_tests)
+
 add_executable(slot_table_tests input/slot_table_test.cpp)
 target_link_libraries(slot_table_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME slot_table_tests COMMAND slot_table_tests)

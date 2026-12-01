@@ -53,6 +53,8 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #if defined(__APPLE__)
 #include <cstdio>
 
+#include <os/os_sync_wait_on_address.h>
+
 #include <fcntl.h>
 #endif
 #if defined(__SWITCH__)
@@ -1191,6 +1193,47 @@ class PosixCondition<Timer> : public PosixConditionBase {
 // How often an alertable wait checks for queued user callbacks.
 constexpr auto kAlertablePollSlice = std::chrono::milliseconds(1);
 
+// What a waiter sleeps on under its own mutex. Apple: a ulock on `seq`, not a pthread condition variable: a savepoint
+// rewind resumes threads captured inside the wait with EINTR, and pthread_cond's user-space sequence words drifted on
+// every rewind until a wait failed with EINVAL inside the noexcept libc++ wait (std::terminate, BO2 load 3 of 9).
+// A ulock keeps no user-space count: an interrupted or spurious wake only goes round the caller's loop.
+// Object waits and WaitAny group waits both use it, so neither keeps condition-variable state across a rewind.
+struct WakeWord {
+#if defined(__APPLE__)
+  std::atomic<uint32_t> seq{0};
+  void NotifyAll() {
+    seq.fetch_add(1, std::memory_order_release);
+    os_sync_wake_by_address_all(&seq, sizeof(seq), OS_SYNC_WAKE_BY_ADDRESS_NONE);
+  }
+  // Called with the waiter's mutex held, returns with it held; may return early (the caller re-checks).
+  void SleepUntil(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point deadline) {
+    const uint32_t s = seq.load(std::memory_order_acquire);
+    lock.unlock();
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+      os_sync_wait_on_address(&seq, s, sizeof(seq), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    } else {
+      const auto left = deadline - std::chrono::steady_clock::now();
+      if (left > std::chrono::steady_clock::duration::zero()) {
+        os_sync_wait_on_address_with_timeout(
+            &seq, s, sizeof(seq), OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
+            uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left).count()));
+      }
+    }
+    lock.lock();
+  }
+#else
+  std::condition_variable cond;
+  void NotifyAll() { cond.notify_all(); }
+  void SleepUntil(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point deadline) {
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+      cond.wait(lock);
+    } else {
+      cond.wait_until(lock, deadline);
+    }
+  }
+#endif
+};
+
 class PosixConditionBase {
  public:
   PosixConditionBase() {
@@ -1295,11 +1338,9 @@ class PosixConditionBase {
       }
       if (alert_flag) {
         const auto slice_end = now + kAlertablePollSlice;
-        cond_.wait_until(lock, infinite ? slice_end : std::min(deadline, slice_end));
-      } else if (infinite) {
-        cond_.wait(lock);
+        SleepUntil(lock, infinite ? slice_end : std::min(deadline, slice_end));
       } else {
-        cond_.wait_until(lock, deadline);
+        SleepUntil(lock, deadline);
       }
     }
   }
@@ -1522,14 +1563,8 @@ class PosixConditionBase {
         break;
       }
       std::unique_lock<std::mutex> lock(group.mutex);
-      auto poked = [&] { return group.poked; };
-      if (alert_flag) {
-        const auto slice_end = now + kAlertablePollSlice;
-        group.cond.wait_until(lock, infinite ? slice_end : std::min(deadline, slice_end), poked);
-      } else if (infinite) {
-        group.cond.wait(lock, poked);
-      } else {
-        group.cond.wait_until(lock, deadline, poked);
+      if (!group.poked) {  // May return early: the loop re-checks the winner, alert and deadline.
+        group.wake.SleepUntil(lock, alert_flag ? std::min(deadline, now + kAlertablePollSlice) : deadline);
       }
       scan = group.poked;
       group.poked = false;
@@ -1547,15 +1582,17 @@ class PosixConditionBase {
     return result;
   }
 
-  virtual void* native_handle() const {
-    return const_cast<std::condition_variable&>(cond_).native_handle();
-  }
+  virtual void* native_handle() const { return const_cast<PosixConditionBase*>(this); }
 
   bool CaptureRewindState(WaitHandleRewindState* state) {
     state->word = CaptureRewindValue();
     state->auxiliary = CaptureRewindAuxiliary();
     state->owner = CaptureRewindOwner();
     state->waiters = waiters_;
+    // The queue's nodes live on the waiting threads' stacks, which the rewind writes back as captured, so the
+    // head and tail must go back with them or they point at nodes of waits that ended after the capture.
+    state->blocks = wait_head_;
+    state->blocks_tail = wait_tail_;
     return true;
   }
   void Rewind(const WaitHandleRewindState& state) {
@@ -1563,6 +1600,8 @@ class PosixConditionBase {
     RestoreRewindAuxiliary(state.auxiliary);
     RestoreRewindOwner(state.owner);
     waiters_ = state.waiters;
+    wait_head_ = static_cast<WaitNode*>(state.blocks);
+    wait_tail_ = static_cast<WaitNode*>(state.blocks_tail);
   }
 
  protected:
@@ -1583,12 +1622,12 @@ class PosixConditionBase {
     // The object whose release or signal ended the wait (first compare-exchange wins), or kGaveUp.
     std::atomic<size_t> winner{kNoWinner};
     std::mutex mutex;  // Taken while an object's mutex is held, never the other way round.
-    std::condition_variable cond;
+    WakeWord wake;
     bool poked = false;  // Under mutex: an object was released or signaled since the last scan.
     void Poke() {
       std::lock_guard<std::mutex> lock(mutex);
       poked = true;
-      cond.notify_one();
+      wake.NotifyAll();
     }
   };
 
@@ -1664,7 +1703,7 @@ class PosixConditionBase {
   }
   // Wakes this object's waiters to look at it again (under mutex_).
   void NotifyAll() {
-    cond_.notify_all();
+    wake_.NotifyAll();
     for (WaitNode* node = wait_head_; node; node = node->next) {
       if (node->group) {
         node->group->Poke();
@@ -1682,7 +1721,10 @@ class PosixConditionBase {
   uint32_t waiters_ = 0;
   WaitNode* wait_head_ = nullptr;
   WaitNode* wait_tail_ = nullptr;
-  std::condition_variable cond_;
+  WakeWord wake_;
+  void SleepUntil(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point deadline) {
+    wake_.SleepUntil(lock, deadline);
+  }
   std::mutex mutex_;
 };
 
