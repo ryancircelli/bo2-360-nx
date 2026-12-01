@@ -674,6 +674,25 @@ def g_loads(a, G):
     return out_line('FAIL' if bad else 'PASS', 'loads', a.game, f'{bad} of {n} loads failed (one line per load in loads.txt)', path, a.out)
 
 
+OPEN_MIN_FRAMES = 30
+COM_ERROR = re.compile(r'\[Com_Error\][^\n]*')
+RELAUNCH_EXEC = re.compile(r'\[relaunch\] exec ')
+
+
+def open_problems(log, frames):
+    """Why an `open` run that stayed alive still did not boot: too few presented frames, a Com_Error, or a relaunch loop."""
+    bad = []
+    if frames is not None and frames < OPEN_MIN_FRAMES:
+        bad.append(f'only {frames} frames presented (<{OPEN_MIN_FRAMES})')
+    m = COM_ERROR.search(log)
+    if m:
+        bad.append('LOG ' + m.group(0)[:160])
+    n = len(RELAUNCH_EXEC.findall(log))
+    if n >= 2:
+        bad.append(f'{n} self-relaunches')
+    return bad
+
+
 def g_open(a, G):
     # G was started with via_open: a Finder-style launch of the scratch clone (Launch Services open-file limit 256)
     if not G.pid:
@@ -687,11 +706,14 @@ def g_open(a, G):
     frames = G.frames() if alive and ready else None
     G.stop()
     crash = CRASH.search(G.log_text())
-    ok = alive and ready and mx < 256 and not crash and (frames is None or frames > 0)
+    problems = open_problems(G.log_text(), frames)
+    ok = alive and ready and mx < 256 and not crash and not problems
     open(os.path.join(a.out, 'fd.txt'), 'w').write(f'pid={G.pid}\nmaxfd={mx}\n')
     facts = f'ready {ready} alive {alive} max-fds {mx} (<256) frames {frames}'
     if crash:
         facts += f' LOG {log_hit(crash)}'
+    if problems:
+        facts += ' ' + '; '.join(problems)
     return out_line('PASS' if ok else 'FAIL', 'open', a.game, facts, a.out, a.out)
 
 

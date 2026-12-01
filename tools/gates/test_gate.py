@@ -17,6 +17,29 @@ def load(name):
 gate, driving = load('gate'), load('driving')
 
 
+BIND_FAIL = (
+    '[2026-11-30 23:04:58.991] [error] [core] [t88241417] [Com_Error] type 0 fmt "Failed to bind socket, error %d.\\n" args 0x1f\n'
+    '[2026-11-30 23:04:58.991] [info] [core] [t1] [relaunch] exec /x/BO2 Zombies.app/Contents/MacOS/bo2zm\n')
+
+
+class OpenGate(unittest.TestCase):
+    def test_bo2_bind_socket_run_with_two_frames_fails(self):
+        bad = gate.open_problems(BIND_FAIL * 2, 2)   # the 11-30 BO2 open that printed PASS
+        self.assertEqual(len(bad), 3, bad)
+        self.assertIn('only 2 frames', bad[0])
+        self.assertIn('Failed to bind socket', bad[1])
+        self.assertIn('2 self-relaunches', bad[2])
+
+    def test_each_check_fires_alone(self):
+        self.assertEqual(len(gate.open_problems('', 5)), 1)
+        self.assertEqual(len(gate.open_problems(BIND_FAIL, 900)), 1)
+        self.assertEqual(len(gate.open_problems('[relaunch] exec a\n' * 3, 900)), 1)
+
+    def test_healthy_run_passes(self):
+        self.assertEqual(gate.open_problems('[info] [core] [relaunch] mode: Zombies\n[relaunch] exec once\n', 1207), [])
+        self.assertEqual(gate.open_problems('', None), [])   # no frame csv: unchanged, not a new failure
+
+
 class LogCheck(unittest.TestCase):
     def test_zero_counters_are_not_failures(self):
         for line in ('drawconsts=7108/11071 verify_mismatch=0 bindless_miss=0', 'verify mismatches 0', 'MISMATCH=0'):

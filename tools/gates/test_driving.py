@@ -30,6 +30,19 @@ class GameplayProof(unittest.TestCase):
             self.assertEqual(proof, json.loads(Path(root, 'driving.json').read_text()))
             return proof['passed']
 
+    def test_forza_misread_speedometer_still_passes(self):
+        # wave-8 drive fh1-drive-1130-214347: speed 086 read as '980', plus the mph label
+        words = [{'text': 'mph', 'x': .87, 'y': .77, 'w': .02, 'h': .01}, {'text': '980', 'x': .85, 'y': .79, 'w': .06, 'h': .04}]
+        self.assertTrue(self.exercise(words, game='fh1'))
+        self.assertTrue(self.exercise([{'text': '63', 'x': .86, 'y': .79, 'w': .05, 'h': .04}], game='fh1'))
+
+    def test_forza_menu_or_frozen_picture_cannot_pass(self):
+        words = [{'text': 'SINGLE PLAYER', 'x': .4, 'y': .5}, {'text': '000', 'x': .85, 'y': .79, 'w': .06, 'h': .04}]
+        self.assertFalse(self.exercise(words, game='fh1'))
+        gauge = [{'text': 'mph', 'x': .87, 'y': .77, 'w': .02, 'h': .01}]
+        self.assertFalse(self.exercise(gauge, game='fh1', moving=False))
+        self.assertFalse(self.exercise([], game='fh1'))
+
     def test_animated_menu_cannot_pass(self):
         self.assertFalse(self.exercise([{'text': 'Resume Free Roam', 'x': .6, 'y': .8}]))
 
