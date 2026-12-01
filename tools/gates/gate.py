@@ -769,6 +769,39 @@ def build_key(app):
     return h.hexdigest()[:12]
 
 
+def text_sums(app):
+    """{binary: [__text bytes, md5]} for every arm64 Mach-O the app runs. g_bench writes it to OUT/code.json and abverdict
+    --bench refuses an A/B whose two sides hold the same or nearly the same code (12-01: in-build codegen had rebuilt B
+    with A's settings; the Forza A/B compared two builds 112 bytes apart)."""
+    import struct
+    out = {}
+    for f in sorted(glob.glob(os.path.join(app, 'Contents', 'MacOS', '*')) + glob.glob(os.path.join(app, 'Contents', 'Frameworks', '*.dylib'))):
+        if not os.path.isfile(f):
+            continue
+        d = open(f, 'rb').read()
+        base = 0
+        if d[:4] == b'\xca\xfe\xba\xbe':   # universal: take the arm64 slice
+            for i in range(struct.unpack_from('>I', d, 4)[0]):
+                cpu, _, off = struct.unpack_from('>iiI', d, 8 + 20 * i)
+                if cpu == 0x0100000C:
+                    base = off
+        if d[base:base + 4] != b'\xcf\xfa\xed\xfe':
+            continue
+        ncmds = struct.unpack_from('<I', d, base + 16)[0]
+        p = base + 32
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from('<II', d, p)
+            if cmd == 0x19:   # LC_SEGMENT_64
+                for s in range(struct.unpack_from('<I', d, p + 64)[0]):
+                    q = p + 72 + 80 * s
+                    if d[q:q + 16].rstrip(b'\0') == b'__text' and d[q + 16:q + 32].rstrip(b'\0') == b'__TEXT':
+                        n = struct.unpack_from('<Q', d, q + 40)[0]
+                        o = base + struct.unpack_from('<I', d, q + 48)[0]
+                        out[os.path.basename(f)] = [n, hashlib.md5(d[o:o + n]).hexdigest()]
+            p += size
+    return out
+
+
 def bench_savepoint(a):
     """The save point a bench of THIS build starts from: SAVEPOINTS/GAME/bench/NAME-<build>.sp. A file loads only in the
     build that made it (exe + runtime fingerprint), so the first bench of a build makes it here, the same way the library
@@ -891,6 +924,7 @@ def g_bench(a, G):
     lines = [l for l in text.splitlines() if '[bench]' in l]
     for d in (os.path.join(a.out, 'run'), a.out):   # runq reads OUT/game.log
         open(os.path.join(d, 'game.log'), 'w').write('\n'.join(lines) + '\n')
+    json.dump(text_sums(G.app), open(os.path.join(a.out, 'code.json'), 'w'))
     n = sum('[bench] json' in l for l in lines)
     if a.savepoint and not alive and '[bench] window start' not in text:   # died in the load (Forza SIGBUS now and then): one more launch
         out_line('FAIL', 'bench', a.game, f'game died before the bench window (exit {G.exit_code()})', a.out, a.out)
