@@ -3040,6 +3040,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     bool force_swap_rb = has_swap_dest_swap && swap_dest_swap;
 
     if (!source_texture) {
+      rex::graphics::CountDrop("present_no_frontbuffer");
       static bool missing_swap_logged = false;
       if (!missing_swap_logged) {
         missing_swap_logged = true;
@@ -3085,6 +3086,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
             if (copy_success && submission_id) {
               metal_context.SetSubmissionId(submission_id);
             }
+            if (!copy_success) rex::graphics::CountDrop("present_copy_failed");
             return copy_success;
           });
     }
@@ -4156,6 +4158,7 @@ bool MetalCommandProcessor::OnIndirectBufferForCensus(uint32_t ptr,
   if (hle_census::Collapse() == hle_census::CollapseMode::kSkipSecondTile &&
       (bin_select_ & 0xC) && !(bin_select_ & 0x80000003ull)) {
     ++hle_census::S().collapse_skipped_ibs;
+    rex::graphics::CountDrop("ib_collapse_skipped");
     return true;
   }
   if (!hle_census::Enabled()) {
@@ -4189,6 +4192,22 @@ void MetalCommandProcessor::OnType3PacketForCensus(uint32_t packet,
                        memory_->physical_membase()),
               opcode, count, packet & 1, skipped ? 1 : 0, data);
 }
+
+namespace {
+// Always-on: every draw that did not reach the GPU, by reason (rex::graphics::CountDrop). A draw that was
+// submitted is not counted; one that failed (logged per draw by the base class) counts as ds_failed, a failed
+// resolve as ds_copy_failed (a resolve that ran is not a drop); a true return that named no reason as ds_other_true.
+void CountDrawOutcome(const char* reason, bool result) {
+  const bool copy = reason && std::strcmp(reason, "ds_copy") == 0;
+  if (!result) {
+    rex::graphics::CountDrop(copy ? "ds_copy_failed" : "ds_failed");
+  } else if (!reason) {
+    rex::graphics::CountDrop("ds_other_true");
+  } else if (!copy && std::strcmp(reason, "ds_submitted") != 0) {
+    rex::graphics::CountDrop(reason);
+  }
+}
+}  // namespace
 
 bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       uint32_t index_count,
@@ -4241,16 +4260,15 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     draw_skip_reason_ = nullptr;
     bool result = IssueDrawImpl(primitive_type, index_count, index_buffer_info,
                                 major_mode_explicit);
+    CountDrawOutcome(draw_skip_reason_, result);
     ZpdNoteIssueDraw(true, dispatched_before);
     return result;
-  }
-  if (!DrawSkipTrace::Enabled()) {
-    return IssueDrawImpl(primitive_type, index_count, index_buffer_info,
-                         major_mode_explicit);
   }
   draw_skip_reason_ = nullptr;
   bool result = IssueDrawImpl(primitive_type, index_count, index_buffer_info,
                               major_mode_explicit);
+  CountDrawOutcome(draw_skip_reason_, result);
+  if (!DrawSkipTrace::Enabled()) return result;
   const char* reason = draw_skip_reason_;
   bool is_benign = false;
   if (reason) {
@@ -4302,19 +4320,20 @@ bool MetalCommandProcessor::IssueDrawImpl(xenos::PrimitiveType primitive_type,
   if (regs.Get<reg::RB_SURFACE_INFO>().surface_pitch == 0) {
     // Doesn't actually draw.
     draw_skip_reason_ = "ds_pitch0";
-    // CR-06 audit counter (FABLE2_DRAW_SKIP_TRACE=1): D3D12/Vulkan skip pitch-0
+    // CR-06 audit counter (always on): D3D12/Vulkan skip pitch-0
     // draws only when rasterization is done, so a memexport draw with
     // rasterization off still runs there. Count the ones dropped here.
-    if (Shader* vs = DrawSkipTrace::Enabled() ? active_vertex_shader() : nullptr) {
+    if (Shader* vs = active_vertex_shader()) {
       if (!vs->is_ucode_analyzed()) {
         vs->AnalyzeUcode(pipeline_cache_->ucode_disasm_buffer());
       }
       if (vs->memexport_eM_written()) {
         const bool rast = draw_util::IsRasterizationPotentiallyDone(
             regs, draw_util::IsPrimitivePolygonal(regs));
-        GetDrawSkipTrace().Add(rast ? "ds_pitch0_memexport_rast"
-                                    : "ds_pitch0_memexport_norast",
-                               false);
+        const char* why =
+            rast ? "ds_pitch0_memexport_rast" : "ds_pitch0_memexport_norast";
+        rex::graphics::CountDrop(why);
+        if (DrawSkipTrace::Enabled()) GetDrawSkipTrace().Add(why, false);
       }
     }
     return true;
@@ -4381,6 +4400,21 @@ bool MetalCommandProcessor::IssueDrawImpl(xenos::PrimitiveType primitive_type,
   }
   bool memexport_used_pixel =
       pixel_shader && (pixel_shader->memexport_eM_written() != 0);
+  // A draw that writes no colour, tests no depth/stencil and exports nothing
+  // has no effect (the XDK emits 24 such point draws after each clear), so it
+  // is skipped before any primitive processing; unless a real occlusion query
+  // is open, which counts its samples.
+  if (!memexport_used_vertex && !memexport_used_pixel &&
+      !(zpd_real_ && zpd_active_report_)) {
+    const auto noop_depth_control = draw_util::GetNormalizedDepthControl(regs);
+    if (!noop_depth_control.z_enable && !noop_depth_control.stencil_enable &&
+        !(pixel_shader && draw_util::GetNormalizedColorMask(
+                              regs, pixel_shader->writes_color_targets()))) {
+      ++UploadTrace().ac_noop;
+      draw_skip_reason_ = "ds_alias_noop";
+      return true;
+    }
+  }
   memexport_ranges_.clear();
   if (memexport_used_vertex) {
     draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
@@ -4491,18 +4525,6 @@ bool MetalCommandProcessor::IssueDrawImpl(xenos::PrimitiveType primitive_type,
         pixel_shader ? draw_util::GetNormalizedColorMask(
                            regs, pixel_shader->writes_color_targets())
                      : 0;
-    const bool ac_depth_used = normalized_depth_control.z_enable ||
-                               normalized_depth_control.stencil_enable;
-    // A draw that binds, writes and exports nothing has no effect: the
-    // render target cache would bind nothing for it either, and occlusion
-    // queries do not count host samples (fixed sample count). The XDK emits
-    // 24 such point draws after each clear.
-    if (!memexport_used_vertex && !memexport_used_pixel && !ac_color_mask &&
-        !ac_depth_used) {
-      ++UploadTrace().ac_noop;
-      draw_skip_reason_ = "ds_alias_noop";
-      return true;
-    }
     if (TryAliasClearDraw(primitive_type, index_count, index_buffer_info,
                           *vertex_shader, pixel_shader, normalized_depth_control,
                           ac_color_mask, memexport_used_vertex ||
@@ -9235,8 +9257,11 @@ bool MetalCommandProcessor::FlushPreparedDrawQueue(
             static_cast<uint32_t>(ranges.size()))) {
       REXLOG_ERROR("Failed to request {} prepared-draw shared-memory ranges",
              ranges.size());
+      // The batch is dropped (its vertex data is not in place), but the
+      // caller's own work does not depend on it: it carries on.
+      rex::graphics::CountDrop("flush_shmem_failed", draws.size());
       flushing_prepared_draw_queue_ = previous_flushing;
-      return false;
+      return true;
     }
     EndSharedMemoryUploadBlitEncoder(
         SharedMemoryUploadEncoderEndReason::kMaterializationDrain);
@@ -9263,6 +9288,7 @@ bool MetalCommandProcessor::FlushPreparedDrawQueue(
       EndRenderEncoder(RenderEncoderEndReason::kTextureUploadBeforeDrawPass);
     }
     if (!EnsureCommandBuffer()) {
+      rex::graphics::CountDrop("flush_no_command_buffer", draws.size());
       EndTexturePrecommit();
       flushing_prepared_draw_queue_ = previous_flushing;
       return false;
@@ -9308,15 +9334,35 @@ bool MetalCommandProcessor::FlushPreparedDrawQueue(
       TexRenameAfterLoads(plans.data(), plans.size());
     }
     if (!texture_materialization_succeeded) {
+      // Drawing the batch with textures that failed to load would show
+      // garbage, so it is dropped; the caller's own work carries on.
+      rex::graphics::CountDrop("flush_texture_failed", draws.size());
       flushing_prepared_draw_queue_ = previous_flushing;
-      return false;
+      return true;
     }
   }
 
+  // The queued draws were already reported to the guest command stream as
+  // issued, and the caller (the next draw, a resolve, a swap) is not the one
+  // that failed. So a draw that fails to encode is counted and the rest still
+  // run, instead of discarding every later draw and failing the caller.
+  uint32_t failed_draws = 0;
   for (const PreparedDrawPtr& draw : draws) {
     if (!EncodePreparedDraw(*draw)) {
-      flushing_prepared_draw_queue_ = previous_flushing;
-      return false;
+      ++failed_draws;
+    }
+  }
+  if (failed_draws) {
+    const uint64_t dropped_total =
+        rex::graphics::CountDrop("flush_encode_failed", failed_draws);
+    const uint64_t before = dropped_total - failed_draws;
+    // Logged when the total crosses a power of two, so a steady failure
+    // cannot flood the log.
+    if (!before || (before ^ dropped_total) > before) {
+      REXLOG_ERROR(
+          "Metal: {} of {} queued draws failed to encode and were dropped "
+          "({} dropped so far)",
+          failed_draws, draws.size(), dropped_total);
     }
   }
 
@@ -10516,6 +10562,7 @@ void MetalCommandProcessor::TraceFillGpuMemory(uint32_t physical_address, uint32
 
 bool MetalCommandProcessor::IssueCopy() {
   if (!FlushPreparedDrawQueue(PreparedDrawFlushReason::kIssueCopy)) {
+    rex::graphics::CountDrop("resolve_flush_failed");
     return false;
   }
   TexRenameSettleOrphansNow();
@@ -10675,6 +10722,12 @@ bool MetalCommandProcessor::IssueCopy() {
       shared_memory_->NoteMemexportReadback(written_address, written_length,
                                             submission_current_, false);
     }
+  } else if (written_length &&
+             REXCVAR_GET(metal_resolve_readback_max_bytes) > 0) {
+    // Above metal_resolve_readback_max_bytes: the CPU keeps the old bytes.
+    // (A cap of 0 turns read-back off, so nothing is skipped by the cap.)
+    rex::graphics::CountDrop("readback_over_cap");
+    rex::graphics::CountDrop("readback_over_cap_bytes", written_length);
   }
 
   return true;
