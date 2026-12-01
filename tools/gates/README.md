@@ -14,6 +14,7 @@ $G set                            # boot gate for bo2 nfsmw fh1 together (3 queu
 $G speed bo2 --a OLD.app --b NEW.app            # town4 pairs, class perf solo, abverdict (max 3 pairs)
 $G speed bo2 --bench --a OLD.app --b NEW.app     # deterministic bench (apps built from deterministic-bench only; class bench solo, 2+ runs per side, use --pairs 3+)
 $G speed nfsmw --a OLD.app --b NEW.app          # same through the drive route's frame csv (perf.tsv built from it)
+$G speed halo3 --bench --a OLD.app --b NEW.app --route recorded.route --arm-frame 3000 --bench-frames 1500 --pairs 3   # any non-bo2 game: SDK bench armed by cvar, abverdict --bench judges CPU work per 1000 draws
 $G install nfsmw --app NEW.app --repo ~/dev/bo2-360-nx-<topic> [--integration origin/nfs-tonight] [--dry-run]
 $G replay BUILD_DIR --repo ~/dev/bo2-360-nx-<topic> [--only a,b]   # picture-regression replay of the saved GPU traces (sdk/tools/gputest/replay-gate); run first for any sdk/src/graphics change
 ```
