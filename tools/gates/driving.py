@@ -180,6 +180,16 @@ def forza_speed(words):
     return None
 
 
+def forza_hud(words):
+    """FH1 speedometer is on screen: its 'mph' label, or any non-zero 2-3 digit token in the gauge box (a '000' also shows on the pre-race splash).
+    OCR misreads the digits (086 -> 980, 063 -> 63, standstill 000), so presence must not depend on a clean speed."""
+    if MENU.search(' '.join(w['text'] for w in words)):
+        return False
+    return any(.80 <= w['x'] <= .91 and .75 <= w['y'] <= .84
+               and (re.fullmatch(r'(?!0+$)\d{2,3}', w['text']) or re.fullmatch(r'mph', w['text'], re.I))
+               for w in words)
+
+
 def race_progress(words):
     """Hot Pursuit's HUD has no speed unit: use its timer and distance remaining."""
     if MENU.search(' '.join(w['text'] for w in words)):
@@ -254,7 +264,7 @@ def verify(game, out, log):
             sample['hud_present'] = hud_present(sample['words'])
             if game == 'fh1':
                 sample['speed'] = forza_speed(sample['words'])
-                sample['hud_present'] = sample['speed'] is not None
+                sample['hud_present'] = forza_hud(sample['words'])
             if game == 'nfshp':
                 sample['race_progress'] = race_progress(sample['words'])
             if game in TEXT_MARKER:
