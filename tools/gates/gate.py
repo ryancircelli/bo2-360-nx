@@ -523,11 +523,12 @@ def g_play(a, G):
         if recipe['game'] != a.game:
             raise ValueError('route game differs from the selected game')
         run = _condition.Runner(G, recipe, a.out, _driving).run()
+        drops = G.drops()
         text = G.log_text()
         alive, crash = G.alive(), CRASH.search(text)
         proof = verify_driving(a.game, a.out, text)
         ok = alive and not crash and proof['passed'] and run['complete']
-        facts = f'gameplay {proof["passed"]} {proof["reason"]}'
+        facts = f'gameplay {proof["passed"]} {proof["reason"]} drops {drops}'
         if run.get('error'):
             facts += ' route-error ' + run['error']
         if crash:
