@@ -300,7 +300,7 @@ uint16_t HostPort(uint16_t guest_port) { return HostPortFor(guest_port, rex::Ins
 namespace {
 // The first packets of each kind on a moved port (net_system_link_trace).
 void Trace(const char* what, uint32_t ip, uint16_t guest_port, int bytes, int error) {
-  if (!REXCVAR_GET(net_system_link_trace) || !guest_port || guest_port >= 1024) return;
+  if (!REXCVAR_GET(net_system_link_trace) || !instance_ports::Moved(guest_port)) return;
   static std::atomic<int> sent{0}, received{0};
   auto& count = what[0] == 's' ? sent : received;
   if (count.fetch_add(1, std::memory_order_relaxed) >= 200) return;
@@ -1175,6 +1175,14 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
     return X_STATUS_UNSUCCESSFUL;
   }
 
+#if !defined(_WIN32)
+  // Winsock SO_REUSEADDR lets a second UDP socket share the port (Gears binds its System Link port twice); BSD and
+  // Linux need SO_REUSEPORT on both sockets for that.
+  if (level == 0xFFFF && optname == 0x0004 && optlen >= 4) {
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, (char*)optval_ptr, optlen);
+  }
+#endif
+
   // SO_BROADCAST
   if (level == 0xFFFF && optname == 0x0020) {
     broadcast_socket_ = true;
@@ -1199,7 +1207,36 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
   return X_STATUS_SUCCESS;
 }
 
+namespace {
+int LocalInstance(uint32_t address);
+}
+
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+  // IPv4: build the native address (BSD wants length + 8-bit family, not the 16-bit family) and apply SendTo's port
+  // move; another local copy is reached on loopback in its port block.
+  if (name->address_family == AF_INET) {
+    sockaddr_in in{};
+#if defined(__APPLE__)
+    in.sin_len = sizeof(in);
+#endif
+    in.sin_family = AF_INET;
+    std::memcpy(&in.sin_port, name->sa_data, 2);      // guest bytes are network order already
+    std::memcpy(&in.sin_addr, name->sa_data + 2, 4);
+    const uint16_t guest_port = ntohs(in.sin_port);
+    const int target = LocalInstance(ntohl(in.sin_addr.s_addr));
+    if (target >= 0 && instance_ports::Moved(guest_port)) {
+      in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      in.sin_port = htons(system_link::HostPortFor(guest_port, target));
+    } else {
+      in.sin_port = htons(system_link::HostPort(guest_port));
+    }
+    if (REXCVAR_GET(net_system_link_trace)) {
+      const uint32_t a = ntohl(in.sin_addr.s_addr);
+      REXSYS_INFO("[system link] connect guest port {} -> {}.{}.{}.{}:{}", guest_port, a >> 24, (a >> 16) & 0xFF,
+                  (a >> 8) & 0xFF, a & 0xFF, ntohs(in.sin_port));
+    }
+    return connect(native_handle_, (sockaddr*)&in, sizeof(in)) < 0 ? X_STATUS_UNSUCCESSFUL : X_STATUS_SUCCESS;
+  }
   int ret = connect(native_handle_, (sockaddr*)name, name_len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
@@ -1247,6 +1284,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* guest_name, int name_len) {
 #endif
   }
 
+  if (REXCVAR_GET(net_system_link_trace)) {
+    REXSYS_INFO("[system link] bound guest port {} to host port {} (proto {})", uint16_t(guest_name->sin_port),
+                uint16_t(name->sin_port), uint32_t(proto_));
+  }
   bound_ = true;
   bound_port_ = guest_name->sin_port;
   // A title port internet play uses (a moved one): the online relay sends its STUN requests and punches from it.

@@ -32,6 +32,7 @@
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/string.h>
+#include <rex/system/format.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/online_link.h>
 #include <rex/system/xevent.h>
@@ -51,6 +52,7 @@
 #endif
 
 REXCVAR_DECLARE(bool, net_online_trace);
+REXCVAR_DECLARE(bool, net_system_link_trace);
 
 namespace rex {
 namespace kernel {
@@ -680,6 +682,16 @@ u32 NetDll_XNetGetConnectStatus_entry(u32 caller, u32 in_addr) {
   return 2;
 }
 
+// A new session key pair: an 8-byte key id and a 16-byte key, both random. The top bits of the key id's first
+// byte give the session type; zero = System Link, the only kind this machine can host.
+u32 NetDll_XNetCreateKey_entry(u32 caller, mapped_void xnkid, mapped_void xnkey) {
+  if (!xnkid || !xnkey) return 0x80070057;  // E_INVALIDARG
+  NetDll_XNetRandom_entry(caller, xnkid, 8);
+  NetDll_XNetRandom_entry(caller, xnkey, 16);
+  xnkid.as<uint8_t*>()[0] &= 0x0F;
+  return 0;
+}
+
 u32 NetDll_XNetRegisterKey_entry(u32 caller, mapped_void xnkid, mapped_void xnkey) {
   return 0;
 }
@@ -1291,7 +1303,7 @@ REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpShutdown, 0);
 REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpStartup, 0);
 REX_EXPORT_STUB_RETURN(__imp__NetDll_XHttpWriteData, 0);
 REX_EXPORT(__imp__NetDll_XNetConnect, rex::kernel::xam::NetDll_XNetConnect_entry)
-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+REX_EXPORT(__imp__NetDll_XNetCreateKey, rex::kernel::xam::NetDll_XNetCreateKey_entry)
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
@@ -1300,7 +1312,48 @@ REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
 REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
 REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
-REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+// XNetQosLookup(caller, cxna, apxna, apxnkid, apxnkey, cina, aina, adwServiceId, cProbes, dwBitsPerSec, dwFlags,
+// hEvent, ppxnqos): 13 arguments, the last five on the stack. Every target answers at once as contacted, 1 ms away and
+// fast, with no listen data: System Link peers are on the LAN or another copy on this Mac. A stub left *ppxnqos unset
+// and never signalled the event, so Gears' joiner sat on Loading after picking the host's match.
+REX_HOOK_RAW(__imp__NetDll_XNetQosLookup) {
+  rex::system::format::StackArgList args(ctx, base, 1);
+  const uint32_t cxna = args.get32();
+  for (int i = 0; i < 3; ++i) args.get32();  // apxna, apxnkid, apxnkey
+  const uint32_t cina = args.get32();
+  for (int i = 0; i < 2; ++i) args.get32();  // aina, adwServiceId
+  const uint32_t probes = args.get32();
+  args.get32();  // dwBitsPerSec
+  args.get32();  // dwFlags
+  const uint32_t event_handle = args.get32();
+  const uint32_t ppxnqos = args.get32();
+  using rex::kernel::xam::XNQOS;
+  using rex::kernel::xam::XNQOSINFO;
+  const uint32_t n = std::min<uint32_t>(cxna + cina, 64);
+  if (ppxnqos) {
+    const uint32_t size = uint32_t(sizeof(XNQOS) + (n ? n - 1 : 0) * sizeof(XNQOSINFO));
+    const uint32_t qos_guest = REX_KERNEL_MEMORY()->SystemHeapAlloc(size);
+    auto* qos = REX_KERNEL_MEMORY()->TranslateVirtual<XNQOS*>(qos_guest);
+    std::memset(qos, 0, size);
+    qos->count = n;
+    qos->count_pending = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      auto& info = qos->info[i];
+      info.flags = 0x01 | 0x02;  // XNET_XNQOSINFO_COMPLETE | XNET_XNQOSINFO_TARGET_CONTACTED
+      info.probes_xmit = info.probes_recv = uint16_t(probes ? probes : 1);
+      info.rtt_min_in_msecs = info.rtt_med_in_msecs = 1;
+      info.up_bits_per_sec = info.down_bits_per_sec = 100000000;
+    }
+    *REX_KERNEL_MEMORY()->TranslateVirtual<rex::be<uint32_t>*>(ppxnqos) = qos_guest;
+  }
+  if (event_handle) {
+    if (auto ev = REX_KERNEL_OBJECTS()->LookupObject<rex::system::XEvent>(event_handle)) ev->Set(0, false);
+  }
+  if (REXCVAR_GET(net_system_link_trace)) {
+    REXSYS_INFO("[system link] XNetQosLookup: {} XNADDR + {} address targets answered at once", cxna, cina);
+  }
+  ctx.r3.u64 = 0;
+}
 REX_EXPORT(__imp__NetDll_XNetRegisterKey, rex::kernel::xam::NetDll_XNetRegisterKey_entry)
 REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
 REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
