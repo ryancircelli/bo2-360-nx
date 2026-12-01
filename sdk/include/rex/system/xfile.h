@@ -116,6 +116,8 @@ class XFile : public XObject {
 
   bool Save(stream::ByteStream* stream) override;
   static object_ref<XFile> Restore(KernelState* kernel_state, stream::ByteStream* stream);
+  // Save points: after all objects are restored, reattach the completion ports read by Restore.
+  static void RestoreCompletionPorts(KernelState* kernel_state);
 
   bool is_synchronous() const { return is_synchronous_; }
 

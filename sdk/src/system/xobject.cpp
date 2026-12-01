@@ -25,6 +25,7 @@
 #include <rex/system/xenumerator.h>
 #include <rex/system/xevent.h>
 #include <rex/system/xfile.h>
+#include <rex/system/xiocompletion.h>
 #include <rex/system/xmodule.h>
 #include <rex/system/xmutant.h>
 #include <rex/system/xnotifylistener.h>
@@ -230,7 +231,7 @@ object_ref<XObject> XObject::Restore(KernelState* kernel_state, Type type,
     case Type::File:
       return XFile::Restore(kernel_state, stream);
     case Type::IOCompletion:
-      break;
+      return XIOCompletion::Restore(kernel_state, stream);
     case Type::Module:
       return XModule::Restore(kernel_state, stream);
     case Type::Mutant:
