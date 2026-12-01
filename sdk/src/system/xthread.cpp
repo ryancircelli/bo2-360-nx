@@ -1322,7 +1322,7 @@ struct ThreadSavedState {
   bool is_main_thread;  // Is this the main thread?
   bool is_running;
 
-  uint32_t apc_head;
+  uint32_t scratch_address;  // was apc_head; APC delivery stages routine/args here
   uint32_t tls_static_address;
   uint32_t tls_dynamic_address;
   uint32_t tls_total_size;
@@ -1593,7 +1593,7 @@ bool XThread::Save(stream::ByteStream* stream) {
   state.thread_id = thread_id_;
   state.is_main_thread = main_thread_;
   state.is_running = running_;
-  state.apc_head = 0;  // APCs now live in guest-memory typed lists
+  state.scratch_address = scratch_address_;
   state.tls_static_address = tls_static_address_;
   state.tls_dynamic_address = tls_dynamic_address_;
   state.tls_total_size = tls_total_size_;
@@ -1637,7 +1637,9 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state, stream::ByteStre
   thread->thread_id_ = state.thread_id;
   thread->main_thread_ = state.is_main_thread;
   thread->running_ = state.is_running;
-  // state.apc_head is ignored - APCs live in guest-memory typed lists
+  // without it the first APC after a save-point load writes its arguments to guest 0
+  thread->scratch_address_ = state.scratch_address;
+  thread->scratch_size_ = 4 * 16;
   thread->tls_static_address_ = state.tls_static_address;
   thread->tls_dynamic_address_ = state.tls_dynamic_address;
   thread->tls_total_size_ = state.tls_total_size;
