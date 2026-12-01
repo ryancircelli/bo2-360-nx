@@ -2,5 +2,8 @@
 # Pinyon Shift contributors). Retain this notice with any source or binary
 # distribution of derived material.
 
+# 4K physical pages from 0xC0000000, no 0xE0000000 fix-up on guest accesses (phys-offset-removal).
+no_phys_alias = true
+
 [functions]
 "0x890E2FA0" = { size = 24 }
