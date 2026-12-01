@@ -986,7 +986,13 @@ void ReXApp::SetupSaveStates() {
     rex::ui::Presenter* presenter = gfx ? gfx->presenter() : nullptr;
     rex::ui::RawImage img;
     const bool shot = presenter && presenter->CaptureGuestOutput(img) && img.width && img.height;
-    const std::string reply = rex::system::ControlInProcessSavepoint("file " + (dir / "state.sp").string(), 30000);
+    std::string reply;
+    // A save can catch a game thread holding a lock (the save then says "try again"); the next try usually passes.
+    for (int i = 0; i < 3; ++i) {
+      reply = rex::system::ControlInProcessSavepoint("file " + (dir / "state.sp").string(), 30000);
+      if (reply.find("try again") == std::string::npos) break;
+      REXLOG_INFO("[save states] save attempt {} hit a held lock; retrying", i + 1);
+    }
     if (reply.rfind("ok", 0) != 0) return reply;
     if (shot) WritePng(dir / "thumb.png", Thumbnail(img, 320));
     else std::filesystem::remove(dir / "thumb.png", ec);
