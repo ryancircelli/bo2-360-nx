@@ -375,6 +375,12 @@ bool LastPeer(uint16_t guest_port, uint32_t* ip, int64_t* age_ms) {
   return false;
 }
 
+int64_t AnyPeerAgeMs() {
+  int64_t newest = 0;
+  for (const auto& peer : g_peers) newest = std::max(newest, peer.when_ns.load(std::memory_order_acquire));
+  return newest ? (SteadyNs() - newest) / 1000000 : -1;
+}
+
 namespace {
 // Online play: the consoles on the internet heard from (not this LAN), per title port. A NAT that rewrites a peer's
 // source port would hand the title a port it does not know (BO2 tags packets from its ports 1000/1001 and reads any

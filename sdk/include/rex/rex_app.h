@@ -324,6 +324,7 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   std::thread module_thread_;
   std::thread capture_thread_;  // guest_capture_every_s worker; joined in OnDestroy
   std::thread glitch_thread_;  // ReportGlitch worker; joined in OnDestroy (it uses the presenter)
+  std::thread save_state_thread_;  // Guide > Save States save/load worker; joined in OnDestroy
   std::atomic<bool> shutting_down_{false};
   std::unique_ptr<ui::ImmediateDrawer> immediate_drawer_;
   std::unique_ptr<ui::ImGuiDrawer> imgui_drawer_;
@@ -339,6 +340,7 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   int guide_saved_cursor_ = -1;
   std::unique_ptr<ui::GuideInputGate> guide_gate_;
   void SetupGuide();
+  void SetupSaveStates();
   void CloseGuide();
   std::shared_ptr<ui::AchievementNotificationDialog> achievement_notification_;
   uint64_t achievement_notification_listener_ = 0;

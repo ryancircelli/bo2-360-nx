@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 
@@ -39,6 +40,8 @@
 #include <rex/input/flags.h>
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/logging.h>
+#include <rex/ui/image_decode.h>
+#include <rex/ui/immediate_drawer.h>
 
 namespace rex::ui {
 
@@ -481,6 +484,25 @@ GuideDialog::~GuideDialog() {
     g_targets.clear();
   }
   REXLOG_INFO("[guide] closed");
+}
+
+ImmediateTexture* GuideDialog::Image(const std::string& path) {
+  if (!hooks_.images || path.empty()) return nullptr;
+  std::error_code ec;
+  const auto t = std::filesystem::last_write_time(path, ec);
+  if (ec) return nullptr;
+  const int64_t stamp = t.time_since_epoch().count();
+  auto& slot = images_[path];
+  if (slot.second && slot.first == stamp) return slot.second.get();
+  slot = {stamp, nullptr};
+  std::ifstream in(path, std::ios::binary);
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  int w = 0, h = 0;
+  auto rgba = DecodeImageRGBA(bytes.data(), bytes.size(), w, h);
+  if (!rgba.empty())
+    slot.second = hooks_.images->CreateTexture(uint32_t(w), uint32_t(h), ImmediateTextureFilter::kLinear, false,
+                                               rgba.data());
+  return slot.second.get();
 }
 
 void GuideDialog::SelectBlade(std::string_view name) {
@@ -1558,6 +1580,13 @@ void GuideDialog::DrawContent(ImDrawList* dl, float x0, float y0, float x1, floa
   const float wrap = dx1 - dx0;
   Text(dl, Head(), fs_body, ImVec2(dx0, ty), kText, title, wrap);
   ty += TextSize(Head(), fs_body, title, wrap).y + 8 * s;
+  if (level_ == 1) {
+    if (ImmediateTexture* tex = Image(items[static_cast<size_t>(sel)].image); tex && tex->width) {
+      const float ih = wrap * float(tex->height) / float(tex->width);
+      dl->AddImage(reinterpret_cast<ImTextureID>(tex), ImVec2(dx0, ty), ImVec2(dx1, ty + ih));
+      ty += ih + 8 * s;
+    }
+  }
   if (!now.empty()) {
     Text(dl, Body(), fs_small, ImVec2(dx0, ty), accent, now, wrap);
     ty += TextSize(Body(), fs_small, now, wrap).y + 8 * s;

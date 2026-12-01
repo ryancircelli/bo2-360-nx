@@ -28,6 +28,7 @@ std::string ControlInProcessSavepoint(const std::string&, int) { return "error s
 void SetGraphicsFileHook(IGraphicsSystem*, GraphicsFileHook) {}
 std::string WriteSavepointFile(const std::string&, int) { return "error save points need macOS"; }
 bool LoadSavepointFile(const std::string&) { return false; }
+std::string CheckSavepointFile(const std::string&) { return "save points need macOS"; }
 int LoadSavepointAtLaunch() { return 0; }
 void NoteGuestThreadStart(uint32_t) {}
 
