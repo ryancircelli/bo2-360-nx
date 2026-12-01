@@ -9,6 +9,7 @@ $G boot  nfsmw                    # control channel up, frames drawn, alive 45 s
 $G shot  fh1 --ff 2               # route to a scene at 2x guest time, 3 screenshots, non-black check
 $G drive nfsmw                    # whole route, verified gameplay movement, screenshots, new warning/error kinds
 $G guide nfsmw                    # Guide opens + closes ([guide] opened/closed, XN_SYS_UI 1 then 0), overlay shots
+$G soak  fh1                      # soak seed -> menus by OCR -> Super Sprint, memory autodriver (forza_drive.py) to the finish (~11 min)
 $G open  fh1                      # `open -n` Finder-style launch of a scratch clone, max fds < 256
 $G set                            # boot gate for bo2 nfsmw fh1 together (3 queue slots)
 $G speed bo2 --a OLD.app --b NEW.app            # town4 pairs, class perf solo, abverdict (max 3 pairs)

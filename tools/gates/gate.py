@@ -14,6 +14,8 @@
   gate.py speed   GAME --a APP --b APP [--pairs 3]        A/B speed pair(s) through runq perf class + abverdict
   gate.py install GAME --app NEW --repo WORKTREE          base rule, codesign, restore copy, refuses while the owner plays
   gate.py save    GAME --scene NAME [--at S] [--ff 2]     drive route to a moment, write the save point SAVEPOINTS/GAME/NAME.sp
+  gate.py soak    fh1 [--savepoint NAME|FILE]            from the soak seed: menus by OCR into the Super Sprint, then the
+                                                          memory autodriver (forza_drive.py) races it to the finish line
   boot|shot|drive ... --savepoint NAME|FILE               start from a save point instead of booting (seconds, not minutes)
 
 GAME = bo2 | nfsmw | fh1 | nfshp | bo1 | gears.  APP defaults to the installed app in ~/Games/Launchers (it is cloned by runq, never
@@ -28,6 +30,9 @@ _driving_spec = importlib.util.spec_from_file_location("gate_driving", os.path.j
 _driving = importlib.util.module_from_spec(_driving_spec)
 _driving_spec.loader.exec_module(_driving)
 verify_driving = _driving.verify
+_fd_spec = importlib.util.spec_from_file_location("gate_forza_drive", os.path.join(os.path.dirname(os.path.abspath(__file__)), "forza_drive.py"))
+_forza = importlib.util.module_from_spec(_fd_spec)
+_fd_spec.loader.exec_module(_forza)
 _ig_spec = importlib.util.spec_from_file_location("gate_install_guard", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install_guard.py"))
 install_guard = importlib.util.module_from_spec(_ig_spec)
 _ig_spec.loader.exec_module(install_guard)
@@ -59,7 +64,8 @@ GAMES = {
     'bo2':   dict(app='BO2 Zombies.app',                  drive='town4', scene_s=140, settle_s=60, seed=None,
                   save_log='[cheats] guest memory in a match', save_after_s=30),
     'nfsmw': dict(app='Need for Speed Most Wanted.app',   drive='nfsmw-drive', scene_s=200, settle_s=75, seed='nfsmw-360', load_pads='pad1 = 0-3600:rt'),
-    'fh1':   dict(app='Forza Horizon.app',                drive='fh1-drive', scene_s=150, settle_s=75, seed='fh1-360', load_pads='pad1 = 0-3600:rt'),
+    'fh1':   dict(app='Forza Horizon.app',                drive='fh1-drive', scene_s=150, settle_s=75, seed='fh1-360', load_pads='pad1 = 0-3600:rt',
+                  soak_seed='~/Games/Xbox360/bo2-build/seeds/fh1'),   # soak: profile parked at the G-Shock Super Sprint sign
     'nfshp': dict(app='Need for Speed Hot Pursuit.app',   drive='nfshp-drive', scene_s=480, settle_s=75, seed='nfshp-360'),
     'bo1':   dict(app='Black Ops.app',                    drive='bo1-drive', scene_s=700, settle_s=60, seed='bo1'),
     # new games (boot + shot gates; drive needs a rule in driving.py and a route): nfsmw2012 has no drive route, so its drive gate FAILs closed
@@ -834,7 +840,60 @@ def fail_start(a, G, why):
     return out_line('FAIL', a.gate, a.game, f'{why} (exit {died}) log tail: {tail}', a.out, a.out)
 
 
-INNER = dict(loads=g_loads, boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile)
+def g_soak(a, G):
+    """Forza race soak: enter the race (unless a save point starts on the grid), drive it to the finish by guest memory."""
+    if a.game != 'fh1':
+        return out_line('FAIL', 'soak', a.game, 'soak has only a Forza Horizon driver (tools/gates/forza_drive.py)', a.out, a.out)
+    if not G.wait_ready(a.ready_timeout):
+        return fail_start(a, G, 'control channel never answered')
+    log_f = open(os.path.join(a.out, 'soak.log'), 'a', buffering=1)
+    def log(*x):
+        log_f.write(f'{time.monotonic() - G.t0:8.1f} ' + ' '.join(str(v) for v in x) + '\n')
+    t_boot = time.monotonic()
+    seen = ['savepoint'] if a.savepoint else _forza.enter_race(G, _driving.recognize, log)
+    t_race = time.monotonic()
+    shots = [0, 0.0]
+    def shoot():
+        if time.monotonic() - shots[1] > 30:
+            shots[0], shots[1] = shots[0] + 1, time.monotonic()
+            G.shot(f'soak{shots[0]:03d}')
+    r = dict(finished=False)
+    if seen:
+        drive_step = _forza.Driver.step
+        _forza.Driver.step = lambda self: (shoot(), drive_step(self))[1]
+        try:
+            r = _forza.drive_race(G, log, timeout=a.secs if a.secs != 45 else 1200,
+                                   trace=os.path.join(a.out, 'trace.txt'))
+        except Exception as e:   # noqa: BLE001 - layout not found (another exe) or the game died mid-read
+            r = dict(finished=False, error=str(e)[:160])
+        finally:
+            _forza.Driver.step = drive_step
+        log('result', json.dumps(r))
+        time.sleep(8)   # past the finish line: results screen
+    alive = G.alive()
+    if alive:
+        G.shot('soak-end')
+    drops = G.drops()
+    text = G.log_text()
+    crash = CRASH.search(text)
+    G.stop()
+    new = baseline_diff(G, a.kinds_from, a.out)
+    ok = bool(seen) and r.get('finished') and alive and not crash
+    facts = (f'entry {"/".join(seen) if seen else "NOT REACHED"} ({t_race - t_boot:.0f} s) race {r.get("dist", "-")}/{r.get("length", "-")} m '
+             f'finished {r.get("finished")} in {r.get("secs", "-")} s top {r.get("max_speed", "-")} m/s alive {alive} shots {shots[0] + 1} drops {drops}')
+    if r.get('error'):
+        facts += f' DRIVER {r["error"]}'
+    if r.get('frozen'):
+        facts += ' FROZEN (car state identical for 45 s)'
+    if crash:
+        facts += f' LOG {log_hit(crash)}'
+    if new is not None:
+        facts += f' new-kinds {len(new)}'
+    json.dump(r, open(os.path.join(a.out, 'soak.json'), 'w'))
+    return out_line('PASS' if ok else 'FAIL', 'soak', a.game, facts, a.out, a.out)
+
+
+INNER = dict(soak=g_soak, loads=g_loads, boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile)
 
 
 def run_inner(a):
@@ -877,6 +936,12 @@ def run_inner(a):
         a.route_file = os.path.join(a.out, 'guide.route')
         open(a.route_file, 'w').write(f'players = 1\npad1 = {t}-{t + 0.4}:guide, {t + 3}-{t + 3.4}:rb, {t + 6}-{t + 6.4}:lb, {t + 9}-{t + 9.4}:guide\n')
     seed = a.gate in ('loads', 'shot', 'drive', 'guide', 'speedrun', 'save', 'savefile') and not a.no_seed
+    soak_seed = GAMES[a.game].get('soak_seed') if a.gate == 'soak' and not a.no_seed else None
+    if soak_seed and not os.path.exists(os.path.join(a.out, 'support')):   # APFS clone; the seed itself is never written
+        subprocess.run(['cp', '-cR', os.path.expanduser(soak_seed), os.path.join(a.out, 'support')], check=True)
+    if a.gate == 'soak':   # one virtual pad for the driver
+        a.route_file = os.path.join(a.out, 'pads.route')
+        open(a.route_file, 'w').write('players = 1\n')
     try:
         G = Game(a.app, a.out, a.game, route=a.route_file, ff=a.ff,
                  seed=seed, via_open=(a.gate == 'open'), env=env)
@@ -1021,7 +1086,7 @@ def queue_gate(a, gate=None, game=None):
             sys.exit('gate loads: loads 2..N need --rewind [--save-at LOGLINE], --savepoint NAME or --reload CMD')
         if not (a.until or a.savepoint):
             sys.exit('gate loads: --until LOGLINE (the line that says the load finished) or --savepoint NAME')
-    timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900}.get(gate, 900)
+    timeout = {'loads': int((a.reps or 1) * (a.secs + 400) + a.ready_timeout), 'boot': 300, 'shot': 900, 'drive': 1500, 'guide': 600, 'open': 400, 'save': 900, 'soak': 2700}.get(gate, 900)
     if gate in ('shot', 'drive', 'savefile', 'save'):
         route = resolve_route(game, a.route)
         if route and _condition.load(route):
@@ -1319,7 +1384,7 @@ def gears_reload_navigation(base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'loads', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
+    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'loads', 'soak', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
     p.add_argument('game', nargs='*')
     p.add_argument('--app', help='app to test (default: the installed one); for install: the NEW app')
     p.add_argument('--out')
