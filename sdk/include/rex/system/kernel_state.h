@@ -427,7 +427,6 @@ class KernelState {
 
   AchievementManager achievement_manager_;
 
-  void StartDispatchThread();
   std::atomic<bool> dispatch_thread_running_;
   std::atomic<bool> terminating_title_{false};
   object_ref<XHostThread> dispatch_thread_;
