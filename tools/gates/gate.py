@@ -1094,6 +1094,39 @@ def control_store(key, out):
     json.dump({'t': time.time(), 'out': out, 'machine': os.uname().nodename}, open(os.path.join(d, f'{time.time():.0f}-{os.path.basename(out)}.json'), 'w'))
 
 
+def text_sums(app):
+    """{binary: [__text bytes, md5]} for every arm64 Mach-O the app runs. g_speed_bench writes it to OUT/code.json and abverdict
+    --bench refuses an A/B whose two sides hold the same or nearly the same code (12-01: in-build codegen had rebuilt B
+    with A's settings; the Forza A/B compared two builds 112 bytes apart)."""
+    import struct
+    out = {}
+    for f in sorted(glob.glob(os.path.join(app, 'Contents', 'MacOS', '*')) + glob.glob(os.path.join(app, 'Contents', 'Frameworks', '*.dylib'))):
+        if not os.path.isfile(f):
+            continue
+        d = open(f, 'rb').read()
+        base = 0
+        if d[:4] == b'\xca\xfe\xba\xbe':   # universal: take the arm64 slice
+            for i in range(struct.unpack_from('>I', d, 4)[0]):
+                cpu, _, off = struct.unpack_from('>iiI', d, 8 + 20 * i)
+                if cpu == 0x0100000C:
+                    base = off
+        if d[base:base + 4] != b'\xcf\xfa\xed\xfe':
+            continue
+        ncmds = struct.unpack_from('<I', d, base + 16)[0]
+        p = base + 32
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from('<II', d, p)
+            if cmd == 0x19:   # LC_SEGMENT_64
+                for s in range(struct.unpack_from('<I', d, p + 64)[0]):
+                    q = p + 72 + 80 * s
+                    if d[q:q + 16].rstrip(b'\0') == b'__text' and d[q + 16:q + 32].rstrip(b'\0') == b'__TEXT':
+                        n = struct.unpack_from('<Q', d, q + 40)[0]
+                        o = base + struct.unpack_from('<I', d, q + 48)[0]
+                        out[os.path.basename(f)] = [n, hashlib.md5(d[o:o + n]).hexdigest()]
+            p += size
+    return out
+
+
 def g_speed_bench(a):
     """bo2 deterministic bench (class bench, solo): N runs per side interleaved, abverdict --bench on CPU work and GPU ms.
     Needs apps built with branch deterministic-bench (SDK bench cvars); older apps are refused."""
@@ -1114,8 +1147,11 @@ def g_speed_bench(a):
             m = re.search(r'job (\S+)', r.stdout)
             if not m:
                 return out_line('FAIL', 'speed', 'bo2', f'submit failed: {(r.stdout + r.stderr)[-200:]}', base)
-            jobs.append(m.group(1))
-        sh([RUNQ, 'wait'] + jobs)
+            jobs.append((m.group(1), out, app))
+        sh([RUNQ, 'wait'] + [j for j, _, _ in jobs])
+        for _, out, app in jobs:   # after the run: runq owns OUT until then
+            os.makedirs(out, exist_ok=True)
+            json.dump(text_sums(app), open(os.path.join(out, 'code.json'), 'w'))
         if n < 2:
             continue
         v = sh(['python3', abv, '--bench', '--a'] + outs['A'] + ['--b'] + outs['B'])

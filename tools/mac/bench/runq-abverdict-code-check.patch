@@ -1,0 +1,45 @@
+--- abverdict.py.pre-registers-as-locals-other-games	2026-12-01 10:17:10
++++ abverdict.py	2026-12-01 10:17:21
+@@ -79,6 +79,25 @@
+     if abs(d)>z*se and abs(d)>0.002: return ('FASTER' if d>0 else 'SLOWER'),d,se
+     if abs(d)+1.96*se<eff: return 'SAME',d,se
+     return 'MORE',d,se
++def code_check(o):
++    """gate.py bench writes OUT/code.json ({binary: [__text bytes, md5]}). Same or nearly the same code on both sides = the
++    A/B measures noise (12-01: in-build codegen rebuilt B with A's settings, Forza 'won' +14.8% on two builds 112 B apart).
++    Returns a refusal reason, or None. --code-ok for A/Bs that change config only or one small function."""
++    C={}
++    for side,lst in (('A',o.a),('B',o.b)):
++        for out in lst:
++            try: C.setdefault(side,[]).append(json.load(open(os.path.join(out,'code.json'))))
++            except (OSError,ValueError): print('code check: skipped (%s has no code.json; gate.py before 12-01)'%out); return None
++    a,b=C['A'][0],C['B'][0]
++    for side in 'AB':
++        if any(c!=C[side][0] for c in C[side]): print('code check: WARNING the %s runs are not all one build'%side)
++    for k in sorted(set(a)|set(b)):
++        if a.get(k)!=b.get(k): print('code %s: __text %s -> %s bytes'%(k,a.get(k,['-'])[0],b.get(k,['-'])[0]))
++    if a==b: why='A and B are the same code: every binary\'s __text is byte-identical'
++    elif all(abs(b[k][0]-a[k][0])<=1e-4*a[k][0] for k in a if k in b): why='A and B code nearly the same: every __text within 0.01% in size; check B was built with the change (no in-build codegen rerun)'
++    else: return None
++    if o.code_ok: print('code check: '+why+' (--code-ok: judged anyway)'); return None
++    return why+'; pass --code-ok if that is intended'
+ def main_bench(o):
+     S={'A':[],'B':[]}
+     for side,lst in (('A',o.a),('B',o.b)):
+@@ -91,6 +110,8 @@
+                 S[side]+=rs
+             elif b: S[side].append(b)
+     if len(S['A'])<2 or len(S['B'])<2: print('VERDICT RERUN (need >= 2 valid bench runs per side)'); return 2
++    bad=code_check(o)
++    if bad: print('VERDICT RERUN ('+bad+')'); return 2
+     if o.rounds: print('samples = bench windows (--rounds): windows in one boot are NOT independent launches (11-28: round cv ~5% vs launch-mean cv 0.8%, NFSMW round 1 ~15% high); use for noise inside a build, never as the A/B verdict')
+     worst=0
+     # work per 1000 draws cancels scene content (draws/frame differ ~5% between boots); a change that adds or removes
+@@ -121,6 +142,7 @@
+     ap.add_argument('--max-pairs',type=int,default=3); ap.add_argument('--skip',type=float,default=60)
+     ap.add_argument('--per-frame',action='store_true',help='bench: judge CPU work per frame, not per 1000 draws (for changes that add or remove draws)')
+     ap.add_argument('--rounds',action='store_true',help='bench: every bench window (boot_test --reps N / bench_rounds) is one sample, not the run mean')
++    ap.add_argument('--code-ok',action='store_true',help='bench: judge even when A and B hold the same or nearly the same code (config-only or one-function A/Bs)')
+     ap.add_argument('--bench',action='store_true',help='deterministic bench runs: CPU work and GPU time, statistics over N runs')
+     o=ap.parse_args(); A=[];B=[]
+     if o.bench: sys.exit(main_bench(o))
