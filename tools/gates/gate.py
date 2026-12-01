@@ -1015,7 +1015,8 @@ def queue_gate(a, gate=None, game=None):
                 timeout += int(a.ready_timeout + 420)
     args = ['--'] + inner_args(b, out)
     r = runq_submit(args, f'gate-{game}-{gate}', app, out, a.klass, timeout,
-                    extra=['--window'] if gate == 'open' else [])   # open tests the real window: runq keeps it on-screen
+                    extra=['--window'] if gate == 'open' else [],   # open tests the real window: runq keeps it on-screen
+                    solo=a.solo)
     txt = os.path.join(out, 'gate.txt')
     if os.path.exists(txt):
         line = open(txt).read().strip()
@@ -1312,6 +1313,7 @@ def main():
     p.add_argument('--kinds-from', dest='kinds_from', help='kinds.txt of an earlier run: report new warning/error kinds')
     p.add_argument('--env', action='append', default=[])
     p.add_argument('--no-seed', action='store_true', help='do not clone the owner profile into the run')
+    p.add_argument('--solo', action='store_true', help='run the gate alone on the machine (runq --solo --timing): only for frame-time / speed evidence')
     p.add_argument('--class', dest='klass', default='harness')
     p.add_argument('--window', action='store_true', help='allow an app without off-screen mode (a real window; the screen guard may kill it)')
     p.add_argument('--now', action='store_true', help='run inline instead of through runq (debugging only)')
