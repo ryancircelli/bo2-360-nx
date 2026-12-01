@@ -58,6 +58,10 @@ void UserProfile::SetConsoleId(uint64_t id) {
   g_console_id = id & 0xFFFFFFFFFFull;
 }
 
+uint64_t UserProfile::ConsoleId() { return g_console_id; }
+
+void UserProfile::RefreshXuid() { xuid_ = PlayedXuid(user_index_); }
+
 uint64_t UserProfile::StorageXuid(uint64_t xuid) {
   for (uint32_t index = 0; g_console_id && index < 4; ++index) {
     if (xuid == PlayedXuid(index)) return kStorageXuid + index;

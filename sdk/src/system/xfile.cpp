@@ -23,6 +23,29 @@
 
 namespace rex::system {
 
+namespace {
+// Completion port links read by XFile::Restore, resolved once every object is back (ports may come later).
+struct PendingPort {
+  XFile* file;
+  uint32_t key, port;
+};
+std::mutex g_pending_ports_m;
+std::vector<PendingPort> g_pending_ports;
+}  // namespace
+
+void XFile::RestoreCompletionPorts(KernelState* kernel_state) {
+  std::lock_guard<std::mutex> l(g_pending_ports_m);
+  for (auto& p : g_pending_ports) {
+    auto port = kernel_state->object_table()->LookupObject<XIOCompletion>(p.port);
+    if (port) {
+      p.file->RegisterIOCompletionPort(p.key, port);
+    } else {
+      REXSYS_ERROR("XFile {:08X}: completion port {:08X} not restored", p.file->handle(), p.port);
+    }
+  }
+  g_pending_ports.clear();
+}
+
 XFile::XFile(KernelState* kernel_state, rex::filesystem::File* file, bool synchronous)
     : XObject(kernel_state, kObjectType), file_(file), is_synchronous_(synchronous) {
   async_event_ = rex::thread::Event::CreateAutoResetEvent(false);
@@ -330,6 +353,16 @@ bool XFile::Save(stream::ByteStream* stream) {
   stream->Write<bool>((file_->entry()->attributes() & rex::filesystem::kFileAttributeDirectory) !=
                       0);
   stream->Write<bool>(is_synchronous_);
+  // Save points: the I/O completion ports this file reports to (key, port handle); without them every
+  // completion after a load is dropped and a game waiting on its port waits for ever.
+  {
+    std::lock_guard<std::mutex> lock(completion_port_lock_);
+    stream->Write<uint32_t>(uint32_t(completion_ports_.size()));
+    for (auto& [key, port] : completion_ports_) {
+      stream->Write<uint32_t>(key);
+      stream->Write<uint32_t>(port ? port->handle() : 0);
+    }
+  }
 
   return true;
 }
@@ -347,6 +380,14 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state, stream::ByteStream* 
   auto access = stream->Read<uint32_t>();
   auto is_directory = stream->Read<bool>();
   auto is_synchronous = stream->Read<bool>();
+  {
+    uint32_t n = stream->Read<uint32_t>();
+    std::lock_guard<std::mutex> l(g_pending_ports_m);
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t key = stream->Read<uint32_t>(), port = stream->Read<uint32_t>();
+      g_pending_ports.push_back({file, key, port});
+    }
+  }
 
   REXSYS_DEBUG("XFile {:08X} ({})", file->handle(), abs_path);
 

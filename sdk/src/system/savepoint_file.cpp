@@ -19,7 +19,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <algorithm>
 #include <string>
@@ -50,6 +52,11 @@
 #include <rex/stream.h>
 #include <rex/system/thread_state.h>
 #include <rex/system/xthread.h>
+#include <rex/system/xfile.h>
+#include <rex/system/xam/user_profile.h>
+#include <rex/filesystem/vfs.h>
+#include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/devices/host_path_entry.h>
 #include <rex/system/xmemory.h>
 #include <rex/system/xam/content_manager.h>
 #include <rex/system/xevent.h>
@@ -89,7 +96,7 @@ void VisitInProcessSnapshot(
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr char kMagic[8] = {'R', 'E', 'X', 'S', 'P', '2', 0, 0};
-constexpr uint32_t kVersion = 17;  // 17: IO completion ports, thread APC scratch, timer signal state, 16: XMA decoder state, 15: blocked threads keep FPCR, 14: decommitted 64 KB-heap pages kept, 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
+constexpr uint32_t kVersion = 18;  // 18: writable cache partitions, file completion ports, console id, 17: IO completion ports, thread APC scratch, timer signal state, 16: XMA decoder state, 15: blocked threads keep FPCR, 14: decommitted 64 KB-heap pages kept, 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
 constexpr uint64_t kArenaSize = 0x120000000ull;  // virtual + physical guest views (xmemory.cpp)
 constexpr uint32_t kEnd = 0x21444E45;  // "END!"
 
@@ -637,6 +644,77 @@ void CompareHashes(const std::string& file, memory::Memory* mem) {
                "physical %u\n",
                saved.size(), now.size(), diff[0], diff[1], missing[0], missing[1]);
 }
+// The game's writable cache partitions belong to its state: Halo 3 keeps preferences, font and autosave
+// files open there, and a fresh run's partitions are empty, so the reopen at load failed (and the game
+// then wrote through a null file). Whole partitions, not just open files: closed ones are reopened later.
+constexpr const char* kCacheMounts[] = {"\\Device\\Harddisk0\\PartitionCache", "\\Device\\Harddisk0\\Partitioncache0",
+                                        "\\Device\\Harddisk0\\Partitioncache1"};
+constexpr uint64_t kCacheMaxBytes = 1024ull << 20;
+struct CacheFile {
+  uint32_t mount;
+  std::string rel;  // '/'-separated, relative to the partition root
+  std::vector<uint8_t> bytes;
+};
+
+filesystem::HostPathDevice* CacheDevice(uint32_t mount) {
+  auto* e = kernel_state()->file_system()->ResolvePath(kCacheMounts[mount]);
+  auto* d = e ? dynamic_cast<filesystem::HostPathDevice*>(e->device()) : nullptr;
+  return d && !d->is_read_only() ? d : nullptr;
+}
+
+// Runs with the game parked (no guest write in flight). Empty + error text when a partition is too big.
+std::string CaptureCacheFiles(std::vector<CacheFile>& out) {
+  out.clear();
+  uint64_t total = 0;
+  for (uint32_t m = 0; m < std::size(kCacheMounts); ++m) {
+    auto* d = CacheDevice(m);
+    if (!d) continue;
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(d->host_path(), ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+      if (!it->is_regular_file(ec)) continue;
+      CacheFile f{m, std::filesystem::relative(it->path(), d->host_path(), ec).generic_string(), {}};
+      f.bytes.resize(size_t(it->file_size(ec)));
+      total += f.bytes.size();
+      if (total > kCacheMaxBytes) return fmt::format("cache partitions over {} MB", kCacheMaxBytes >> 20);
+      std::ifstream in(it->path(), std::ios::binary);
+      if (!in.read(reinterpret_cast<char*>(f.bytes.data()), std::streamsize(f.bytes.size())))
+        return "cache file unreadable: " + it->path().string();
+      out.push_back(std::move(f));
+    }
+  }
+  return {};
+}
+
+// Before kernel objects: restored XFiles reopen these. Entries go through the device tree (it is the
+// only lookup the VFS does), then the host bytes are written and the entry re-reads its size.
+bool RestoreCacheFiles(const std::vector<CacheFile>& files) {
+  for (auto& f : files) {
+    auto* d = f.mount < std::size(kCacheMounts) ? CacheDevice(f.mount) : nullptr;
+    filesystem::Entry* e = d ? d->ResolvePath("") : nullptr;
+    if (!e) {
+      SPLOAD_ERR("[savepoint] load: cache partition {} is not mounted writable", kCacheMounts[f.mount % 3]);
+      return false;
+    }
+    std::vector<std::string> parts;
+    for (const auto& p : std::filesystem::path(f.rel)) parts.push_back(p.string());
+    for (size_t i = 0; e && i < parts.size(); ++i) {
+      auto* child = e->GetChild(parts[i]);
+      const bool dir = i + 1 < parts.size();
+      if (!child) child = e->CreateEntry(parts[i], dir ? filesystem::kFileAttributeDirectory : filesystem::kFileAttributeNormal);
+      e = child;
+    }
+    std::ofstream out(d->host_path() / f.rel, std::ios::binary | std::ios::trunc);
+    if (!e || !out.write(reinterpret_cast<const char*>(f.bytes.data()), std::streamsize(f.bytes.size()))) {
+      SPLOAD_ERR("[savepoint] load: cache file {}\\{} cannot be written", kCacheMounts[f.mount], f.rel);
+      return false;
+    }
+    out.close();
+    e->update();
+  }
+  return true;
+}
+
 }  // namespace
 
 void NoteGuestThreadStart(uint32_t handle) {
@@ -652,6 +730,19 @@ void SetGraphicsFileHook(IGraphicsSystem* graphics, GraphicsFileHook hook) {
 
 std::string WriteSavepointFile(const std::string& path, int frame) {
   auto t0 = Clock::now();
+  // REX_SAVEPOINT_SAMPLE_DIR: a save still running after 20 s gets one host sample (diagnosis of a hung capture).
+  auto save_done = std::make_shared<std::atomic<bool>>(false);
+  struct DoneOnExit {
+    std::shared_ptr<std::atomic<bool>> d;
+    ~DoneOnExit() { d->store(true); }
+  } done_on_exit{save_done};
+  if (const char* dir = std::getenv("REX_SAVEPOINT_SAMPLE_DIR")) {
+    std::thread([save_done, d = std::string(dir)] {
+      std::this_thread::sleep_for(std::chrono::seconds(20));
+      if (!save_done->load())
+        std::system(fmt::format("sample {} 2 -mayDie -file '{}/save_hang.txt' >/dev/null 2>&1", getpid(), d).c_str());
+    }).detach();
+  }
   auto* gfx = g_gfx.load(std::memory_order_acquire);
   auto hook = g_gfx_hook.load(std::memory_order_acquire);
   if (!gfx || !hook) return "error no GPU file hook (Metal only)";
@@ -663,6 +754,7 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
   std::vector<uint8_t> kernel(32u << 20);
   std::vector<std::string> module_paths;
   std::vector<FiberRec> fibers;
+  std::vector<CacheFile> cache_files;
   size_t kernel_len = 0;
   uint64_t ticks = 0, time_base = 0;
   std::string why;
@@ -785,11 +877,15 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
       for (auto& c : xs.contexts) bs.Write(&c, sizeof c);
     }
     kernel_len = bs.offset();
+    if (why.empty()) {
+      std::string e = CaptureCacheFiles(cache_files);
+      if (!e.empty()) why = e;
+    }
   };
   SavepointStats st;
   for (; tries < 80; ++tries) {
     st = CaptureInProcessSavepoint();
-    if (!st.ok || why.empty()) break;
+    if (!st.ok || why.empty() || why.rfind("cache", 0) == 0) break;  // a cache error does not go away on retry
     REXSYS_INFO("[savepoint] file save retry: {}", why);
     ::usleep(20000);
   }
@@ -869,6 +965,13 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
     out.Put(w, sizeof w), out.Put(&f.host_stack, 8);
     put_rec(f.rec);
   }
+  out.U32(uint32_t(cache_files.size()));
+  for (auto& f : cache_files) {
+    out.U32(f.mount), out.Str(f.rel);
+    out.U32(uint32_t(f.bytes.size())), out.Put(f.bytes.data(), f.bytes.size());
+  }
+  const uint64_t console_id = xam::UserProfile::ConsoleId();
+  out.Put(&console_id, 8);
   out.U32(kEnd);
   bool ok = out.ok && ::close(fd) == 0 && ::rename(tmp.c_str(), path.c_str()) == 0;
   if (!ok) {
@@ -1136,6 +1239,14 @@ bool LoadSavepointFile(const std::string& path) {
     if (auto* x = in.Take(8)) std::memcpy(&f.host_stack, x, 8);
     if (in.ok) get_rec(f.rec);
   }
+  std::vector<CacheFile> cache_files(in.ok ? in.U32() : 0);
+  for (auto& f : cache_files) {
+    f.mount = in.U32(), f.rel = in.Str();
+    f.bytes.resize(in.U32());
+    if (auto* b = in.Take(f.bytes.size())) std::memcpy(f.bytes.data(), b, f.bytes.size());
+  }
+  uint64_t console_id = 0;
+  if (auto* c = in.Take(8)) std::memcpy(&console_id, c, 8);
   if (!in.ok || in.U32() != kEnd) {
     SPLOAD_ERR("[savepoint] load: {} is truncated", path);
     return false;
@@ -1145,6 +1256,15 @@ bool LoadSavepointFile(const std::string& path) {
       SPLOAD_ERR("[savepoint] load: thread {:08X} context size differs", t.handle);
       return false;
     }
+  }
+  if (!RestoreCacheFiles(cache_files)) return false;
+  // Player XUIDs come from the console id (a fresh support folder makes a new one): the saved game holds the
+  // saving console's XUID and treats any other as a sign-out (Halo 3 quits to the main menu).
+  if (console_id != xam::UserProfile::ConsoleId()) {
+    REXSYS_INFO("[savepoint] console id {:010X} -> {:010X} (the save's player XUIDs)", xam::UserProfile::ConsoleId(), console_id);
+    xam::UserProfile::SetConsoleId(console_id);
+    for (uint32_t i = 0; i < 4; ++i)
+      if (auto* p = kernel_state()->user_profile(i)) p->RefreshXuid();
   }
   chrono::Clock::RestoreGuestClock(head[3], head[4]);
   kernel_state()->dpc_list()->set_head(uint32_t(head[6]));
@@ -1234,6 +1354,7 @@ bool LoadSavepointFile(const std::string& path) {
     kbs.set_offset(start + len);
     ++restored_objects;
   }
+  XFile::RestoreCompletionPorts(ks);
   if (kbs.Read<uint32_t>()) {
     auto* audio = dynamic_cast<rex::audio::AudioSystem*>(Runtime::instance()->audio_system());
     if (!audio || !audio->Restore(&kbs)) {

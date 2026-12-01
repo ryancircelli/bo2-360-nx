@@ -41,6 +41,7 @@
 #include <rex/system/guest_path.h>
 #include <rex/system/user_module.h>
 #include <rex/system/xevent.h>
+#include <rex/system/xfile.h>
 #include <rex/system/xmodule.h>
 #include <rex/system/xmutant.h>
 #include <rex/system/xnotifylistener.h>
@@ -1533,6 +1534,7 @@ bool KernelState::Restore(stream::ByteStream* stream) {
       return false;
     }
   }
+  XFile::RestoreCompletionPorts(this);
 
   return true;
 }

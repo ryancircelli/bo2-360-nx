@@ -222,6 +222,9 @@ class UserProfile {
   // under the old XUID (StorageXuid), so nothing moves.
   static void SetConsoleId(uint64_t id);
   static uint64_t StorageXuid(uint64_t xuid);
+  static uint64_t ConsoleId();
+  // Save points: a save made under another console id is the same player only with that id's XUID.
+  void RefreshXuid();
 
   uint64_t xuid() const { return xuid_; }
   std::string name() const;
