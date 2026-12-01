@@ -36,7 +36,9 @@ def load(out,skip):
             if int(a[7])>0: t.append(float(a[1]))
         except (IndexError,ValueError): pass
     if len(t)<200: return None,'too few frames'
-    s=t[0]+skip*1e3; t=[x for x in t if x>=s]
+    # a short window (Halo 3 drive routes are ~20 s) is shorter than the 60 s skip: cap the skip at a third of the run so frames remain
+    skip=min(skip,(t[-1]-t[0])/3e3); s=t[0]+skip*1e3; t=[x for x in t if x>=s]
+    if len(t)<2 or t[-1]<=t[0]: return None,'too few frames'
     fps=(len(t)-1)/((t[-1]-t[0])/1e3)
     bins=[];i=0
     while t[0]+(i+1)*60e3<=t[-1]:
