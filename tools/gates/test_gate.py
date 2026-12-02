@@ -185,3 +185,34 @@ class LoadsGate(unittest.TestCase):
         self.assertEqual([l.split()[0] for l in got], ['PASS', 'FAIL', 'FAIL'])
         self.assertIn('not run', got[2])
         self.assertIn('2 of 3 loads failed', open(os.path.join(d, 'gate.txt')).read())
+
+    def test_save_retries_transient_lock_held(self):
+        import argparse, contextlib, io, tempfile
+        d = tempfile.mkdtemp()
+        sp = os.path.join(d, 'play.sp')
+        calls = []
+        class FakeGame:
+            out, t0 = d, 0.0
+            def wait_ready(self, t): return True
+            def alive(self): return True
+            def log_text(self): return ''
+            def ctl(self, text, timeout=30):
+                calls.append(text)
+                if len(calls) < 3:
+                    return 'error capture failed: a parked game thread held a lock the save needed; try again'
+                open(sp + '.tmp', 'wb').write(b'REXSP2\x00\x00' + (18).to_bytes(4, 'little') + bytes(16) + bytes(4))
+                return 'ok file frame=100 mb=1'
+            def shot(self, name):
+                p = os.path.join(d, name + '.png'); open(p, 'wb').write(b'png'); return p, (50, 50)
+            def stop(self): pass
+        a = argparse.Namespace(game='gears', gate='save', scene=sp, out=d, at=0.01, ff=1, route_file=None, ready_timeout=1)
+        old_sleep = gate.time.sleep
+        gate.time.sleep = lambda *_: None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gate.g_save(a, FakeGame())
+        finally:
+            gate.time.sleep = old_sleep
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(os.path.isfile(sp))

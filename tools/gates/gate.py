@@ -809,7 +809,15 @@ def g_save(a, G):
     dest = savepoint_path(a.game, a.scene)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     t = time.monotonic()
-    r = G.ctl(f'savepoint file {dest}.tmp', 120) if G.alive() else 'game died'
+    r = 'game died'
+    for attempt in range(8):
+        if not G.alive():
+            r = 'game died'
+            break
+        r = G.ctl(f'savepoint file {dest}.tmp', 120)
+        if 'try again' not in r:
+            break
+        time.sleep(0.35 + 0.13 * attempt)
     took = time.monotonic() - t
     png, st = G.shot('save') if G.alive() else (None, None)
     alive = G.alive()
