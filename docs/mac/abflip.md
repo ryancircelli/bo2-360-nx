@@ -1,7 +1,7 @@
 # Runtime benchmark factors
 
 `bo2zm_benchmark_ab_s` keeps the existing 2x2 arm order. Set
-`REX_BO2ZM_BENCHMARK_AB_FACTORS=metal_type0_register_batching,metal_encode_thread`
+`REX_BO2ZM_BENCHMARK_AB_FACTORS=metal_encode_thread,metal_cmdcost_all`
 to map the first factor to bit 0 and the second to bit 1. At startup the
 app rejects unknown, duplicate, empty, or more than two names. The Metal
 factors are available on macOS. Each switch returns to its startup value
