@@ -759,7 +759,9 @@ REX_HOOK_RAW(sub_8284A088) {
   if (AnyActive()) {
     Seen seen = t.seen_choice;  // read before the empty pick: nothing pushed since is lost
     for (;;) {
-      if (base[tr::kExit] || tr::Read32(base, tr::kPause) || HasTakeable(base, slot)) {
+      // A stop request (title terminate, Guide quit) is host side: the game's own exit flag never sets for it.
+      if (base[tr::kExit] || tr::Read32(base, tr::kPause) || HasTakeable(base, slot) ||
+          (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire))) {
         break;
       }
       // A queue went on the release list and jobs are queued somewhere: the next pick may release them.
