@@ -19,3 +19,8 @@
 | ~/dev/bo2-mac-port/{WORKFLOW.md,RESUME-CONVENTION.md,REJECTED-LEDGER.md,reports/*} | Project coordination documents | Workflow and prior bring-up evidence |
 | live-test/b-bo2 cached xenios-source archive | BSD-3-Clause, pinned SHA256 af2eccbd79053709a84c097cf01bc28633575b352c09e286dd2723e20e61dbd6 verified | Reused existing dependency download after connection reset |
 | ~/dev/bo2-360-nx/out/host-mac/switch_bo2/xexdump | Existing local SDK loader tool | Read-only image/section/import audit; dumps kept outside repositories |
+
+## backfill-unit-tests-round2, 2026-12-02
+- Read project coordination material: `~/dev/bo2-mac-port/WORKFLOW.md` and `reports/stub-audit.md` for the laptop-only test workflow and imported-function ranking.
+- Read prior backfill reports under `/tmp/bo2/stub-backfill-{gate,krnl,krnl-rest,krnl2,net,xam,xamui}/` to avoid repeating prior survey and implementation work. These are local project reports; no external implementation source was copied.
+- Read the repository's existing kernel/XAM unit tests and the round-one branch history. Xenia-canary behavior is cited in the existing audit and round-one report; this batch uses only local SDK implementations and documented contracts. No outside source code copied.
