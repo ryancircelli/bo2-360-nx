@@ -89,7 +89,7 @@ bool build_vmaddfp(BuilderContext& ctx) {
   ctx.emit_set_flush_mode(true);
   if (ctx.config().exactVectorMath)
     ctx.println(
-        "\tsimde_mm_store_ps({}.f32, simde_mm_fmadd_ps(simde_mm_load_ps({}.f32), "
+        "\tsimde_mm_store_ps({}.f32, rex::ppc::vmaddfp_ps(simde_mm_load_ps({}.f32), "
         "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32)));",
         ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]),
         ctx.v(ctx.insn.operands[3]));
@@ -109,10 +109,8 @@ bool build_vnmsubfp(BuilderContext& ctx) {
   if (ctx.config().exactVectorMath)
     ctx.println(
         "\tsimde_mm_store_ps({}.f32, "
-        "simde_mm_xor_ps(simde_mm_fmadd_ps(simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), "
-        "simde_mm_xor_ps(simde_mm_load_ps({}.f32), "
-        "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000))))), "
-        "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));",
+        "rex::ppc::vnmsubfp_ps(simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), "
+        "simde_mm_load_ps({}.f32)));",
         ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]),
         ctx.v(ctx.insn.operands[3]));
   else
@@ -128,13 +126,19 @@ bool build_vnmsubfp(BuilderContext& ctx) {
 
 bool build_vmaxfp(BuilderContext& ctx) {
   ctx.emit_set_flush_mode(true);
-  ctx.emit_vec_fp_binary("max");
+  ctx.println(
+      "\tsimde_mm_store_ps({}.f32, rex::ppc::vmaxfp_ps(simde_mm_load_ps({}.f32), "
+      "simde_mm_load_ps({}.f32)));",
+      ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
   return true;
 }
 
 bool build_vminfp(BuilderContext& ctx) {
   ctx.emit_set_flush_mode(true);
-  ctx.emit_vec_fp_binary("min");
+  ctx.println(
+      "\tsimde_mm_store_ps({}.f32, rex::ppc::vminfp_ps(simde_mm_load_ps({}.f32), "
+      "simde_mm_load_ps({}.f32)));",
+      ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
   return true;
 }
 
