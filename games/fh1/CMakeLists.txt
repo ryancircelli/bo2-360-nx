@@ -12,6 +12,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk" CACHE PATH "Path to the rexglue-sdk source tree")
 include(generated/rexglue.cmake)
+# Host tools OFF (the normal build): no rexglue target, so the DLL modules' dependency on fh1_codegen is met by a no-op.
+if(NOT TARGET fh1_codegen)
+    add_custom_target(fh1_codegen)
+endif()
 
 add_executable(fh1 src/main.cpp patch_hooks.cpp)
 rexglue_setup_target(fh1 GPU_PLUGINS xenos metal)
