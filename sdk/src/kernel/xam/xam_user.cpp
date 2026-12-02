@@ -540,8 +540,12 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, u32 unk1, u32 unk2, mapped_u32 
   }
 }
 
-u32 XamShowSigninUI_entry(u32 unk, u32 unk_mask) {
+u32 XamShowSigninUI_entry(u32 users_needed, u32 unk_mask) {
   // Mask values vary. Probably matching user types? Local/remote?
+  // The UI has 1, 2, or 4 panes; reject invalid counts like the console API.
+  if (users_needed != 1 && users_needed != 2 && users_needed != 4) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
 
   // Offline profiles are configured before the guest starts. Report those
   // actual identities; this does not turn any local profile into a Live user.

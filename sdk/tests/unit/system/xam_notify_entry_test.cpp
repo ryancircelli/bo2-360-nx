@@ -73,9 +73,12 @@ TEST_CASE("XamShowSigninUI validates pane counts and broadcasts the current sign
   for (int i = 0; i < 8; ++i) REQUIRE(Next(listener).any);
   CHECK_FALSE(Next(listener).any);
 
+  // The XDK Guide.ShowSignIn API documents pane counts of 1, 2, or 4.
   for (const uint32_t pane_count : {0u, 3u, 5u}) {
     CHECK(XamShowSigninUI_entry(pane_count, 0) == X_ERROR_INVALID_PARAMETER);
-    CHECK_FALSE(Next(listener).any);
+    uint32_t notifications = 0;
+    while (Next(listener).any) ++notifications;
+    CHECK(notifications == 0);
   }
 
   CHECK(XamShowSigninUI_entry(1, 0) == X_ERROR_SUCCESS);
