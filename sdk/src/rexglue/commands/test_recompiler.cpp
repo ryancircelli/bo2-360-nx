@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -87,18 +88,32 @@ std::map<size_t, std::string> ParseMapFile(const std::string& mapPath) {
 
 std::vector<uint8_t> ParseHexBytes(const std::string& hex) {
   std::vector<uint8_t> result;
-  for (size_t i = 0; i < hex.size(); i += 2) {
-    if (i + 1 >= hex.size())
+  size_t i = 0;
+  while (i < hex.size()) {
+    while (i < hex.size() && (std::isspace(static_cast<unsigned char>(hex[i])) || hex[i] == ',' ||
+                              hex[i] == '[' || hex[i] == ']'))
+      ++i;
+    if (i == hex.size())
       break;
-    if (hex[i] == ' ') {
-      i--;
-      continue;
-    }
+    size_t end = i;
+    while (end < hex.size() && std::isxdigit(static_cast<unsigned char>(hex[end])))
+      ++end;
+    if (end == i || end - i > 2)
+      return {};
     uint8_t val = 0;
-    std::from_chars(&hex[i], &hex[i + 2], val, 16);
+    auto parsed = std::from_chars(hex.data() + i, hex.data() + end, val, 16);
+    if (parsed.ec != std::errc{})
+      return {};
     result.push_back(val);
+    i = end;
   }
   return result;
+}
+
+std::string NormalizeHexAddress(std::string address) {
+  if (address.starts_with("0x") || address.starts_with("0X"))
+    address.erase(0, 2);
+  return address;
 }
 
 /* Source order is high-to-low; stored low-to-high to match runtime layout. */
@@ -128,6 +143,8 @@ RegValue ParseRegisterDirective(const std::string& line, size_t directive_idx) {
   RegValue rv;
   rv.reg = std::move(reg);
   rv.value = line.substr(sp2 + 1);
+  if (rv.reg == "xer")
+    rv.value = NormalizeHexAddress(rv.value);
   rv.is_float = (line.find('.', sp2) != std::string::npos);
   return rv;
 }
@@ -136,7 +153,7 @@ MemValue ParseMemoryDirective(const std::string& line, size_t directive_idx) {
   auto sp1 = line.find(' ', directive_idx);
   auto sp2 = line.find(' ', sp1 + 1);
   MemValue mv;
-  mv.address = line.substr(sp1 + 1, sp2 - sp1 - 1);
+  mv.address = NormalizeHexAddress(line.substr(sp1 + 1, sp2 - sp1 - 1));
   mv.data = ParseHexBytes(line.substr(sp2 + 1));
   return mv;
 }
@@ -262,6 +279,9 @@ nlohmann::json SerializeRegisters(const std::vector<RegValue>& regs) {
     reg["reg"] = rv.reg;
     if (rv.reg == "cr") {
       reg["type"] = "cr";
+      reg["value"] = rv.value;
+    } else if (rv.reg == "xer") {
+      reg["type"] = "xer";
       reg["value"] = rv.value;
     } else if (rv.is_vector) {
       reg["type"] = "vector";
