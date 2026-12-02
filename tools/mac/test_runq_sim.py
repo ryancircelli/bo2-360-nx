@@ -462,6 +462,28 @@ class Sim(unittest.TestCase):
         self.assertTrue(self.stopped_pids())
         self.assertNotEqual(self.state_of(solo), 'queued')
 
+    def test_solo_drain_excludes_forced_pauses_and_keeps_ordinary_jobs_queued(self):
+        d = self.daemon()
+        running_ordinary = self.submit(secs=99999, name='ordinary-running')
+        d.tick()
+        solo_a = self.submit(secs=2, klass=q.CLASSES['perf'], solo=True,
+                             submitted_t=self.clock.t - 1201)
+        solo_b = self.submit(secs=20, klass=q.CLASSES['perf'], solo=True,
+                             submitted_t=self.clock.t - 1201)
+        waiting_ordinary = self.submit(secs=20, klass=q.CLASSES['proof'], name='ordinary-waiting')
+        d.phase = dict(q.new_phase('ord', self.clock.t - 2000), closing=True, closing_t=self.clock.t - 601)
+        d.tick()
+        d.tick()
+        self.assertEqual(d.phase['phase'], 'solo')
+        self.assertTrue(d.jobs[running_ordinary].get('lane_pids'))
+        self.assertEqual(len(d.fg_jobs()), 1)  # the started solo job only; the forced-paused soak is excluded
+        self.assertNotEqual(self.state_of(solo_a), 'queued')
+        self.assertEqual(self.state_of(waiting_ordinary), 'queued')
+        self.run_until(d, lambda: self.state_of(solo_a) == 'done', 10, what='first solo job completes')
+        self.assertEqual(d.phase['phase'], 'solo')
+        self.assertNotEqual(self.state_of(solo_b), 'queued')
+        self.assertEqual(self.state_of(waiting_ordinary), 'queued')
+
     def test_no_pause_job_keeps_closing_window_blocked(self):
         d = self.daemon()
         ordinary = self.submit(secs=99999, no_pause=True, name='no-pause-soak')

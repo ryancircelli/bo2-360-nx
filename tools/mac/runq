@@ -2796,7 +2796,8 @@ class Daemon:
                       'outside_builds': self.outside_builds})
 
     def fg_jobs(self):
-        return [v for v in self.jobs.values() if not v.get('lane')]
+        # Forced-pause jobs are not marked as lanes, but their process trees are stopped in lane_pids.
+        return [v for v in self.jobs.values() if not v.get('lane') and not v.get('lane_pids')]
 
     def closing_holder(self):
         """The running ordinary game with the most expected time left: what keeps a closing window from flipping to solo.
