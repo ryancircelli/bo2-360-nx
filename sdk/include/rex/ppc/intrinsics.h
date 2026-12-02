@@ -330,58 +330,40 @@ inline simde__m128i simde_mm_vctuxs(simde__m128 src1) {
   return result;
 }
 
-// Vector Shift Right
+// Vector Shift Right. The Xenon applies each byte's low three count bits
+// independently, carrying shifted bits between adjacent bytes. This is also
+// observable for nonuniform counts in the Xenia console-canary vectors, even
+// though the AltiVec PEM calls that input boundedly undefined.
 inline simde__m128i simde_mm_vsr(simde__m128i a, simde__m128i b) {
-  b = simde_mm_srli_epi64(simde_mm_slli_epi64(b, 61), 61);
-  return simde_mm_castps_si128(simde_mm_insert_ps(
-      simde_mm_castsi128_ps(simde_mm_srl_epi64(a, b)),
-      simde_mm_castsi128_ps(simde_mm_srl_epi64(simde_mm_srli_si128(a, 4), b)), 0x10));
+  alignas(16) uint8_t a_bytes[16];
+  alignas(16) uint8_t b_bytes[16];
+  alignas(16) uint8_t result[16];
+  simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(a_bytes), a);
+  simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(b_bytes), b);
+
+  for (size_t i = 0; i < 16; ++i) {
+    const unsigned shift = b_bytes[i] & 0x7;
+    const uint8_t carry = i < 15 ? uint8_t((a_bytes[i + 1] << (8 - shift)) & 0xFF) : 0;
+    result[i] = uint8_t((a_bytes[i] >> shift) | carry);
+  }
+  return simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(result));
 }
 
-// Vector Shift Left - shift entire 128-bit vector left by bits in low 3 bits of b
+// Vector Shift Left. Each byte's low three count bits shift that byte, with
+// carry from the adjacent lower-significance byte.
 inline simde__m128i simde_mm_vsl(simde__m128i a, simde__m128i b) {
-  int shift = simde_mm_extract_epi8(b, 15) & 0x7;  // Get low 3 bits from byte 15 (BE: byte 0)
-  if (shift == 0)
-    return a;
+  alignas(16) uint8_t a_bytes[16];
+  alignas(16) uint8_t b_bytes[16];
+  alignas(16) uint8_t result[16];
+  simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(a_bytes), a);
+  simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(b_bytes), b);
 
-#if defined(__x86_64__) || defined(_M_X64)
-  // Split into high and low 64-bit parts
-  simde__m128i low_shifted = simde_mm_slli_epi64(a, shift);
-  simde__m128i high_carry = simde_mm_srli_epi64(a, 64 - shift);
-  // Shift the carry from low qword to high qword position
-  high_carry = simde_mm_slli_si128(high_carry, 8);
-  return simde_mm_or_si128(low_shifted, high_carry);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-  // ARM64 NEON implementation using vld1/vst1 for conversion
-  uint64_t vals[2];
-  uint64_t res[2] = {0, 0};
-
-  // Store simde__m128i to memory
-  simde_mm_store_si128((simde__m128i*)vals, a);
-
-  // Load as NEON vector
-  uint64x2_t va = vld1q_u64(vals);
-
-  // vshlq_u64 accepts variable shift per lane
-  int64x2_t shift_vector = vdupq_n_s64(shift);
-  uint64x2_t low_shifted = vshlq_u64(va, shift_vector);
-
-  // NEON vshl uses negative counts for right shifts.
-  int64x2_t rshift_vector = vdupq_n_s64(shift - 64);
-  uint64x2_t high_carry = vshlq_u64(va, rshift_vector);
-
-  // Combine results
-  uint64x2_t result_vec = vdupq_n_u64(0);
-  result_vec = vsetq_lane_u64(vgetq_lane_u64(low_shifted, 0), result_vec, 0);
-  result_vec =
-      vsetq_lane_u64(vgetq_lane_u64(low_shifted, 1) | vgetq_lane_u64(high_carry, 0), result_vec, 1);
-
-  // Store back to memory and reload as simde__m128i
-  vst1q_u64(res, result_vec);
-  return simde_mm_load_si128((simde__m128i*)res);
-#else
-#error "Unsupported architecture for simde_mm_vsl (only x86_64 and ARM64 supported)"
-#endif
+  for (size_t i = 0; i < 16; ++i) {
+    const unsigned shift = b_bytes[i] & 0x7;
+    const uint8_t carry = i > 0 ? uint8_t(a_bytes[i - 1] >> (8 - shift)) : 0;
+    result[i] = uint8_t((a_bytes[i] << shift) | carry);
+  }
+  return simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(result));
 }
 
 // Vector Shift Left by Octet - shift entire vector left by bytes in bits [121:124] of vB
