@@ -424,6 +424,39 @@ class Sim(unittest.TestCase):
                            submitted_t=self.clock.t - 6000)
         self.run_until(d, lambda: self.state_of(solo) == 'done', 600, what='aged solo job runs inside 10 min, not after ord_min_s')
 
+    def test_starved_solo_pauses_ordinary_after_ten_minute_close(self):
+        d = self.daemon()
+        ordinary = self.submit(secs=99999, name='ordinary-soak')
+        d.tick()
+        self.assertEqual(self.state_of(ordinary), 'running')
+        solo = self.submit(secs=10, klass=q.CLASSES['perf'], solo=True,
+                           submitted_t=self.clock.t - 1201)
+        d.phase = dict(q.new_phase('ord', self.clock.t - 2000), closing=True, closing_t=self.clock.t - 601)
+        d.tick()
+        d.tick()
+        self.assertTrue(d.jobs[ordinary].get('lane_pids'))
+        self.assertEqual(d.phase['phase'], 'solo')
+        self.assertTrue(self.stopped_pids())
+        self.assertNotEqual(self.state_of(solo), 'queued')
+
+    def test_no_pause_job_keeps_closing_window_blocked(self):
+        d = self.daemon()
+        ordinary = self.submit(secs=99999, no_pause=True, name='no-pause-soak')
+        d.tick()
+        self.submit(secs=10, klass=q.CLASSES['perf'], solo=True,
+                    submitted_t=self.clock.t - 1201)
+        d.phase = dict(q.new_phase('ord', self.clock.t - 2000), closing=True, closing_t=self.clock.t - 601)
+        d.tick()
+        self.assertFalse(d.jobs[ordinary].get('lane_pids'))
+        self.assertEqual(d.phase['phase'], 'ord')
+
+    def test_solo_drain_runs_until_thirty_minute_cap(self):
+        solo = q.new_phase('solo', 100)
+        solos = [dict(id=f's{i}', solo=True, submitted_t=0) for i in range(4)]
+        ordinary = [dict(id='o', submitted_t=0)]
+        self.assertIs(q.phase_step(solo, 1799, solos, ordinary, True, False, {}), solo)
+        self.assertEqual(q.phase_step(solo, 1900, solos, ordinary, True, False, {})['phase'], 'ord')
+
     def test_one_owner_cannot_hold_most_slots(self):
         d = self.daemon()
         a = [self.submit(secs=100, klass=q.CLASSES['harness'], owner='ownerA') for _ in range(4)]

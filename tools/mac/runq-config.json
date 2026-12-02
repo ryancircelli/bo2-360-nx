@@ -15,5 +15,5 @@
   "detbench",
   "live"
  ],
- "lane_pause_max_s": 1800
+ "lane_pause_max_s": 14400
 }

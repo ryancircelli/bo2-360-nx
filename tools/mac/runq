@@ -2832,23 +2832,34 @@ class Daemon:
         """Long-lane jobs run through ordinary windows and are SIGSTOPped for the whole solo window (a stopped job
         uses no CPU, so the measured run stays clean); the stopped time is not charged to their timeout."""
         solo = self.phase['phase'] == 'solo'
+        now = time.time()
+        solos = [rjson(os.path.join(D['queue'], f)) for f in self.queued()]
+        solos = [j for j in solos if j and is_solo(j)]
+        starved = bool(solos) and now - min(j.get('submitted_t', now) for j in solos) >= 1200
+        force_cut = (self.phase.get('closing') and starved and
+                     now - self.phase.get('closing_t', now) >= 600)
         for jid, v in self.jobs.items():
-            if not v.get('lane') or v['killing'] or v.get('idle_stopped'):
+            if v['job'].get('no_pause') and not is_live_session_job(v['job']):
+                continue
+            forced = force_cut and not v.get('lane') and not is_solo(v['job']) and not v['job'].get('no_pause')
+            if (not v.get('lane') and not forced and not v.get('forced_pause')) or v['killing'] or v.get('idle_stopped'):
                 continue
             f = os.path.join(D['running'], jid + '.lanestop')
             # Live sessions use condition-based control, so repeated pauses are safe. Demoting one
             # during a solo window resumes its CPU and blocks every remaining solo job. Keep it
             # in the lane for its lifetime; only ordinary long-lane jobs have a pause budget.
-            cap = float('inf') if is_live_session_job(v['job']) else cfg().get('lane_pause_max_s', 1800)
+            cap = float('inf') if (forced or v.get('forced_pause') or is_live_session_job(v['job'])) else cfg().get('lane_pause_max_s', 14400)
             if v.get('lane_pids') and time.time() - v['lane_t'] + v.get('paused_s', 0.0) > cap:
                 # a paused job cannot finish a wall-timed route anyway: past the cap it runs and blocks windows like any job
                 self.lane_resume(jid, v)
                 v['lane'] = False
                 self.log(f'lane job {jid} paused past {cap}s: now an ordinary job')
                 continue
-            if solo and not v.get('lane_pids') and v.get('paused_s', 0.0) < cap:
+            if (solo or forced) and not v.get('lane_pids') and v.get('paused_s', 0.0) < cap:
                 pids = sorted(process_descendants(PROCESS_SNAPSHOT, v['proc'].pid))   # includes the root
                 v['lane_pids'], v['lane_t'] = pids, time.time()
+                if forced:
+                    v['forced_pause'] = True
                 wjson(f, pids)
                 for pid in pids:
                     try:
@@ -2856,8 +2867,9 @@ class Daemon:
                     except (ProcessLookupError, PermissionError):
                         pass
                 self.log(f'lane job {jid} stopped for the solo window ({len(pids)} processes)')
-            elif not solo and v.get('lane_pids'):
+            elif not solo and not forced and v.get('lane_pids'):
                 self.lane_resume(jid, v)
+                v.pop('forced_pause', None)
 
     def lane_resume(self, jid, v):
         cont_pids(v.pop('lane_pids'))
@@ -3026,14 +3038,17 @@ class Daemon:
         # Neither kind waits for the other's whole backlog. Fair order inside each kind is sched_key.
         solos_w = [j for _, j in qjobs if is_solo(j) and j.get('id') in perf_eligible]
         ords_w = [j for _, j in qjobs if not is_solo(j) and j.get('id') in power_eligible]
+        machine_empty_now = not (any(not v.get('lane_pids') and
+                                     (not v.get('lane') or v['job'].get('no_pause'))
+                                     for v in self.jobs.values()) or self.outside)
         # manager 11-30 (runq-ord-window-idle): an ordinary window with an empty machine, solos waiting and no ordinary
         # job it would admit sat idle up to the solo-share floor (8 and 34 min seen). Ordinary jobs that cannot start
         # now do not count as waiting, so the window hands over at once; long aged ones start at the next window's start.
-        if self.phase['phase'] == 'ord' and solos_w and not (self.fg_jobs() or self.outside):
+        if self.phase['phase'] == 'ord' and solos_w and machine_empty_now:
             _now = time.time()
             ords_w = [j for j in ords_w if phase_admits(self.phase, False, _now, True, estimate_s(j, getattr(self, 'hist', None) or history_wall()),
                                                         _now - j.get('submitted_t', _now), True, False, self.c)]
-        new_phase = phase_step(self.phase, time.time(), solos_w, ords_w, not (self.fg_jobs() or self.outside),
+        new_phase = phase_step(self.phase, time.time(), solos_w, ords_w, machine_empty_now,
                                any(is_solo(j['job']) for j in self.jobs.values()), self.c)
         if new_phase is not self.phase:
             if new_phase['phase'] != self.phase['phase']:
@@ -3084,7 +3099,9 @@ class Daemon:
             if time.time() - getattr(self, 'hist_t', 0) > 60:
                 self.hist, self.hist_t = history_wall(), time.time()
             solo_waiting = any(is_solo(j) and not adapter_hold_reason(j, self.power_status) for _, j in qjobs)
-            machine_empty = not (self.fg_jobs() or self.outside)
+            machine_empty = not (any(not v.get('lane_pids') and
+                                     (not v.get('lane') or v['job'].get('no_pause'))
+                                     for v in self.jobs.values()) or self.outside)
             hold = self.closing_holder() if self.phase.get('closing') else None
             hold_left = hold['left_s'] if hold else 0.0
             lane_ok = sum(bool(v.get('lane')) for v in self.jobs.values()) < LANE_MAX
@@ -3265,14 +3282,10 @@ def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
       runs, or when no solo job waits, or after solo_phase_max_s with ordinary jobs waiting.
     ord window: runs ordinary games; closes (no new admissions) after ord_window_s or when no ordinary job waits, and
       only if a solo job waits; flips to the solo window once the machine is empty. A bumped/urgent solo closes it now."""
-    n = max(1, int(c.get('solo_batch_n', SOLO_BATCH_N)))
     if ph['phase'] == 'solo':
         if solo_running:
             return ph
-        # an aged ordinary job ends the window once one solo job has run (else two aged jobs of each kind would never alternate)
-        over = ph.get('solo_started', 0) >= n or not solos or (
-            ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))) or (
-            ph.get('solo_started', 0) >= 1 and any(is_aged(j, now) for j in ords))
+        over = not solos or (ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S)))
         return dict(new_phase('ord', now), prev_solo_s=now - ph['t0']) if over else ph
     if not solos:
         return ph if not ph.get('closing') else dict(ph, closing=False)
@@ -3294,10 +3307,9 @@ def phase_admits(ph, solo, now, machine_empty, est_s, age_s, solo_waiting, inter
     """May this queued job start now under the current window? hold_left_s: expected time left of the longest running
     ordinary game, which is what keeps a closing window open (see closing_holder)."""
     if ph['phase'] == 'solo':
-        n = max(1, int(c.get('solo_batch_n', SOLO_BATCH_N)))
         if solo:
-            return machine_empty and ph.get('solo_started', 0) < n
-        return False   # no ordinary job of any length starts until the solo batch has run (build windows are off in it)
+            return machine_empty and now - ph['t0'] < float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))
+        return False   # no ordinary job starts during the solo drain
     if solo:
         return False
     if ph.get('closing'):
@@ -3487,7 +3499,6 @@ def plan(queued, running, slots, last_start, now=None, hist=None, phase=None, c=
     hist = hist or history_wall()
     c = c or {}
     ph = dict(phase) if phase else new_phase('ord', now)
-    n_batch = max(1, int(c.get('solo_batch_n', SOLO_BATCH_N)))
     busy = [(max(now + 30, t + estimate_s(j, hist)), job_owner(j)) for j, t in running]
     free_at = [now] * max(0, slots - len(busy)) + [e for e, _ in busy]
     if not free_at:
@@ -3505,8 +3516,7 @@ def plan(queued, running, slots, last_start, now=None, hist=None, phase=None, c=
             ph = new_phase('ord', ph['t0']) if ph['phase'] != 'ord' else ph
         elif not plain:
             ph = new_phase('solo', max(free_at)) if ph['phase'] != 'solo' else ph
-        elif ph['phase'] == 'solo' and (ph['solo_started'] >= n_batch or
-                                        max(free_at) - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))):
+        elif ph['phase'] == 'solo' and max(free_at) - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S)):
             ph = new_phase('ord', max(free_at))
         elif ph['phase'] == 'ord' and (t - ph['t0'] >= float(c.get('ord_window_s', ORD_WINDOW_S)) or
                                        any(x[1].get('bump') or x[1].get('urgent') for x in solos)):
@@ -3774,6 +3784,7 @@ def cmd_submit(argv):
                     help='run with no other game on the machine (default for class perf); for FPS numbers and '
                          'timing-dependent bug proofs')
     ap.add_argument('--no-solo', dest='solo', action='store_false')
+    ap.add_argument('--no-pause', action='store_true', help='do not pause this ordinary job to release a starved solo window')
     ap.add_argument('--measured', action='store_true', default=None,
                     help='keep builds at game_cap (4) during the run (default: solo jobs and timed benchmarks)')
     ap.add_argument('--no-measured', dest='measured', action='store_false')
@@ -3836,6 +3847,8 @@ def cmd_submit(argv):
         solo = True
     job = {'id': jid, 'submitted': now_s(), 'submitted_t': time.time(), 'priority': a.priority, 'class': klass,
            'solo': solo, 'app': a.app, 'clone_app': not a.no_clone, 'shared_metal_cache': a.shared_metal_cache, 'env': env}
+    if a.no_pause:
+        job['no_pause'] = True
     if a.window:
         job['allow_window'] = True
     if a.urgent:
@@ -4818,15 +4831,16 @@ def test_phases(bump_waiting):
     sol = new_phase('solo', 0)
     assert phase_step(sol, 10, [S(1)], [O(1)], True, True, c) is sol
     assert phase_step(sol, 10, [S(1)], [O(1)], True, False, c) is sol
-    done3 = dict(sol, solo_started=3)
+    done3 = dict(sol, solo_started=30)
     assert phase_step(done3, 10, [S(1)], [O(1)], True, True, c) is done3
-    assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
+    assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c) is done3
+    assert phase_step(done3, 1800, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 10, [], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 2000, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'      # solo window time bound
     # admission
     assert phase_admits(sol, True, 5, True, 360, 5, True, False, c)
     assert not phase_admits(sol, True, 5, False, 360, 5, True, False, c)               # needs an empty machine
-    assert not phase_admits(dict(sol, solo_started=3), True, 5, True, 360, 5, True, False, c)
+    assert phase_admits(dict(sol, solo_started=3), True, 5, True, 360, 5, True, False, c)
     assert not phase_admits(sol, False, 5, True, 60, 5, True, False, c)                # ordinary waits in solo window...
     assert not phase_admits(sol, False, 5, True, 60, 5, True, True, c)                 # ...even in a build window
     assert not phase_admits(ord0, True, 5, True, 360, 5, True, False, c)
