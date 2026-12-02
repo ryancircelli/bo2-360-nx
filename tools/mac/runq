@@ -280,9 +280,13 @@ def game_slots_admit(used, requested, cap):
 
 
 def game_slot_usage(jobs, procs, excluded=()):
-    """Current game-slot charge: each job holds max(its reservation, its live game count)."""
+    """Current game-slot charge: each active job holds max(its reservation, its live game count).
+
+    A lane-paused job has no live game process and holds no execution slot. Charging its reservation here
+    deadlocks a solo window when paused ordinary jobs fill every configured slot.
+    """
     return sum(max(game_reservation(j['job']), len(job_game_pids(procs, j['proc'].pid, excluded)))
-               for j in jobs)
+               for j in jobs if not j.get('lane_pids'))
 
 
 def game_overflow_pids(jobs, procs, cap, external=0):

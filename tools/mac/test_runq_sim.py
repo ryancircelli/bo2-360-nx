@@ -484,6 +484,24 @@ class Sim(unittest.TestCase):
         self.assertNotEqual(self.state_of(solo_b), 'queued')
         self.assertEqual(self.state_of(waiting_ordinary), 'queued')
 
+    def test_solo_starts_when_all_five_slots_are_held_by_paused_ordinary_jobs(self):
+        self.write_config(dict(slots=5, game_cap=5))
+        d = self.daemon()
+        ordinary = [self.submit(secs=99999, name=f'ordinary-{i}') for i in range(5)]
+        d.tick()
+        self.assertTrue(all(self.state_of(jid) == 'running' for jid in ordinary))
+        solo = self.submit(secs=10, klass=q.CLASSES['perf'], solo=True,
+                           submitted_t=self.clock.t - 1201)
+        d.phase = dict(q.new_phase('ord', self.clock.t - 2000), closing=True,
+                       closing_t=self.clock.t - 601)
+
+        d.tick()  # entering the solo window pauses the five lane jobs before admission
+        self.assertTrue(all(d.jobs[jid].get('lane_pids') for jid in ordinary))
+        self.assertEqual(d.phase['phase'], 'solo')
+        self.assertEqual(self.state_of(solo), 'running')
+        self.assertEqual(q.game_slot_usage(d.jobs.values(), q.PROCESS_SNAPSHOT), 1)  # only the solo owns a slot
+        self.assertEqual(sum(bool(d.jobs[jid].get('lane_pids')) for jid in ordinary), 5)
+
     def test_agent_freeze_last_through_timeout_and_releases_when_job_ends(self):
         d = self.daemon()
         agent_pid = self.world.spawn(['sim', '99999'], None)
