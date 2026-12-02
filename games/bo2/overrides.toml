@@ -62,13 +62,8 @@ cr_as_local = true
 xer_as_local = true
 ctr_as_local = true
 non_volatile_as_local = true
-# The scratch vector registers as locals: v0 and VMX128's volatile half v32-v63, never an argument or a return value,
-# so no callee reads them and no caller counts on them after a call; ~82,000 uses of them in the generated code
-# (ctx.v0 ~12,300, v32-v63 ~70,000), each a 16-byte load or store of the context. Not v1: BO2 passes vectors in it
-# (55 functions read it before writing it). The animation sampler sub_824D74D0 (~5 % of a core on the job workers and
-# the Server) had 51 % of its samples on lines that touch ctx.v32-v63 and 24 % on 16-byte stores in a line profile on
-# the console; its guest vector loads stay. share_registers pieces keep them in ctx.
-vector_scratch_as_local = true
+# This optimizer only exists in the fork's code generator. v0.11 keeps these scratch vectors context-backed, which
+# is correct and portable; omit the fork-only tuning key so the external package builds with the clean SDK.
 
 [functions]
 
@@ -114,7 +109,7 @@ vector_scratch_as_local = true
 "0x82274C98" = { }
 
 # --- Software-pipelined VMX loops that read v57-v63 before writing them ------
-# With vector_scratch_as_local, tools/read_before_write.py found two:
+# The fork-only scratch-vector-local optimization was disabled for the v0.11 converter build:
 # their loop's first pass reads v59-v62 (vsldoi128 with the previous pass's
 # vectors) before the loop writes them, so on the 360 it sees whatever those
 # registers held, possibly this function's own previous call (their callers,
