@@ -230,6 +230,7 @@ uint16_t GuestPort(uint16_t host_port, int* instance);
 // The net_system_link_trace lines (ip in host byte order, the title's port).
 void TraceSend(uint32_t ip, uint16_t guest_port, int bytes, int error);
 void TraceReceive(uint32_t ip, uint16_t guest_port, int bytes);
+void TracePayload(const char* what, uint16_t guest_port, const uint8_t* data, int bytes);
 // The last other console that sent a datagram from the title's moved port guest_port (a port below 1024) to one of
 // this console's title sockets: its address (host byte order) and how long ago, in milliseconds. A console that
 // joined a game hears its host this way all through the match. false when none has.

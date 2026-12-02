@@ -309,6 +309,16 @@ void Trace(const char* what, uint32_t ip, uint16_t guest_port, int bytes, int er
 }
 }  // namespace
 
+// Bytes of a short unicast datagram on a moved port (join handshakes; net_system_link_trace).
+void TracePayload(const char* what, uint16_t guest_port, const uint8_t* data, int bytes) {
+  if (!REXCVAR_GET(net_system_link_trace) || !instance_ports::Moved(guest_port) || bytes <= 0 || bytes > 64) return;
+  static std::atomic<int> count{0};
+  if (count.fetch_add(1, std::memory_order_relaxed) >= 100) return;
+  std::string hex;
+  for (int i = 0; i < bytes; ++i) hex += fmt::format("{:02X}", data[i]);
+  REXSYS_INFO("[system link] {} port {} bytes {}", what, guest_port, hex);
+}
+
 void TraceSend(uint32_t ip, uint16_t guest_port, int bytes, int error) { Trace("sent to", ip, guest_port, bytes, error); }
 void TraceReceive(uint32_t ip, uint16_t guest_port, int bytes) { Trace("received from", ip, guest_port, bytes, 0); }
 
@@ -1113,7 +1123,11 @@ X_STATUS XSocket::GetName(XSOCKADDR_IN* out_name) {
   }
   std::memset(out_name, 0, sizeof(*out_name));
   out_name->sin_family = 2;  // AF_INET
+  // Bound to port 0 (any): the port the system picked, as on the console; never 0 (UE3 titles read it back).
   out_name->sin_port = bound_ && bound_port_ ? bound_port_ : uint16_t(ntohs(host.sin_port));
+  if (REXCVAR_GET(net_system_link_trace) && !bound_port_) {
+    REXSYS_INFO("[system link] getsockname on a port-0 socket: port {}", uint16_t(out_name->sin_port));
+  }
   out_name->sin_addr = ntohl(host.sin_addr.s_addr);
   return X_STATUS_SUCCESS;
 }
@@ -1311,7 +1325,27 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* guest_name, int name_len) {
   }
   moved.sin_port = system_link::HostPort(guest_name->sin_port);
   N_XSOCKADDR_IN* name = &moved;
-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
+  uint16_t guest_port = guest_name->sin_port;
+  int ret = -1;
+  // A local copy's datagram socket on "any port" (Gears' game socket) takes a free guest port 1023..1002 in its own
+  // block instead, so the other copies see it come from this copy's address (127.0.1.x) rather than 127.0.0.1,
+  // which their XNet reads as themselves. Ports 1000/1001 stay free for titles that bind them.
+  if (rex::InstanceEnv() && type_ == X_SOCK_DGRAM && !guest_port && (!guest_ip || instance_address)) {
+#if !defined(_WIN32)
+    // An "any port" socket never shares its port: drop the SO_REUSEPORT that SO_REUSEADDR set, so the probe skips
+    // ports this copy already holds.
+    int off = 0;
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<char*>(&off), sizeof(off));
+#endif
+    for (uint16_t g = 1023; g >= 1002 && ret < 0; --g) {
+      moved.sin_addr = 0x7F000001u;
+      moved.sin_port = system_link::HostPort(g);
+      ret = bind(native_handle_, (sockaddr*)name, name_len);
+      if (ret == 0) guest_port = g;
+    }
+    if (ret < 0) moved = *guest_name;  // block full: any port, as before
+  }
+  if (ret < 0) ret = bind(native_handle_, (sockaddr*)name, name_len);
   if (ret < 0) {
     // The guest only sees a generic error; log the real one.
     const uint32_t addr = name->sin_addr;
@@ -1339,11 +1373,11 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* guest_name, int name_len) {
   }
 
   if (REXCVAR_GET(net_system_link_trace)) {
-    REXSYS_INFO("[system link] bound guest port {} to host port {} (proto {})", uint16_t(guest_name->sin_port),
-                uint16_t(name->sin_port), uint32_t(proto_));
+    REXSYS_INFO("[system link] bound guest port {} (asked {}) to host port {} (proto {})", guest_port,
+                uint16_t(guest_name->sin_port), uint16_t(name->sin_port), uint32_t(proto_));
   }
   bound_ = true;
-  bound_port_ = guest_name->sin_port;
+  bound_port_ = guest_port;
   // A title port internet play uses (a moved one): the online relay sends its STUN requests and punches from it.
   if (type_ == X_SOCK_DGRAM && bound_port_ && instance_ports::Moved(bound_port_)) {
     system_link::RegisterPortSocket(system_link::HostPort(bound_port_), native_handle_);
@@ -1528,6 +1562,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
     from->sin_addr = reported;  // BE <- BE
     if (ret > 0) {
       system_link::TraceReceive(reported, from->sin_port, ret);
+      system_link::TracePayload("received", from->sin_port, buf, ret);
       system_link::NotePeer(reported, from->sin_port);
     }
     std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
@@ -1677,6 +1712,17 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
     }
   }
   if (to) system_link::TraceSend(ntohl(nto.sin_addr.s_addr), to->sin_port, ret, error);
+  if (to && !IsBroadcast(ntohl(nto.sin_addr.s_addr)))
+    system_link::TracePayload("sent", to->sin_port, reinterpret_cast<const uint8_t*>(data), int(buf_len));
+  // VDP game traffic to a port that is not moved per copy (the trace above shows moved ports only).
+  if (to && proto_ == 254 && !instance_ports::Moved(to->sin_port) && REXCVAR_GET(net_system_link_trace)) {
+    static std::atomic<int> vdp_sent{0};
+    if (vdp_sent.fetch_add(1, std::memory_order_relaxed) < 50) {
+      const uint32_t ip = ntohl(nto.sin_addr.s_addr);
+      REXSYS_INFO("[system link] VDP sent to {}.{}.{}.{}:{} ({} bytes)", ip >> 24, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF,
+                  ip & 0xFF, uint16_t(to->sin_port), ret);
+    }
+  }
   // A broadcast Windows refuses on the title's own socket (WSAEACCES although SO_BROADCAST is set) goes out from a
   // helper socket instead: a System Link search reply's source port does not matter to the searcher.
   if (to && ret < 0 && IsBroadcast(ntohl(nto.sin_addr.s_addr))) {
