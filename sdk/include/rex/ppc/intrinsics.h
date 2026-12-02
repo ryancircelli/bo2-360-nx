@@ -65,10 +65,10 @@ inline simde__m128 VmxFloat3Ps(simde__m128 av, simde__m128 bv, simde__m128 cv, O
   simde_mm_storeu_ps(c, cv);
   for (int i = 0; i < 4; ++i) {
     const uint32_t ab = VmxFloatBits(a[i]), bb = VmxFloatBits(b[i]), cb = VmxFloatBits(c[i]);
-    // VA-form operations use vA, vC, vB priority; callers pass (vA, vC, vB).
+    // VA-form callers pass (vA, vC, vB), but Xenon NaN priority is vA, vB, vC.
     if (VmxIsNaNBits(ab)) out[i] = VmxFloatFromBits(ab | 0x00400000u);
-    else if (VmxIsNaNBits(bb)) out[i] = VmxFloatFromBits(bb | 0x00400000u);
     else if (VmxIsNaNBits(cb)) out[i] = VmxFloatFromBits(cb | 0x00400000u);
+    else if (VmxIsNaNBits(bb)) out[i] = VmxFloatFromBits(bb | 0x00400000u);
     else {
       const float result = op(VmxFlushDenormal(a[i]), VmxFlushDenormal(b[i]), VmxFlushDenormal(c[i]));
       out[i] = VmxFlushDenormal(std::isnan(result) ? VmxFloatFromBits(0x7FC00000u) : result);

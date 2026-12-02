@@ -110,6 +110,14 @@ TEST_CASE("VMX fused math and min/max preserve console NaN and denormal rules", 
 
   CHECK(Bits(Lane(vmaddfp_ps(a, c, b), 0)) == 0x7FC00203);
   CHECK(Bits(Lane(vnmsubfp_ps(a, c, b), 0)) == 0x7FC00203);
+  const auto finite = V(1.0f, 1.0f, 1.0f, 1.0f);
+  const auto nan_c = V(FromBits(0x7FC00303), FromBits(0x7FC00303), FromBits(0x7FC00303),
+                       FromBits(0x7FC00303));
+  const auto nan_b = V(FromBits(0x7FC00403), FromBits(0x7FC00403), FromBits(0x7FC00403),
+                       FromBits(0x7FC00403));
+  // VMX encoding order is A,C,B; NaN payload selection follows operand order A,B,C.
+  CHECK(Bits(Lane(vmaddfp_ps(finite, nan_c, nan_b), 0)) == 0x7FC00403);
+  CHECK(Bits(Lane(vnmsubfp_ps(finite, nan_c, nan_b), 0)) == 0x7FC00403);
   CHECK(Bits(Lane(vmaddfp_ps(a, c, b), 2)) == 0x7FC00000);  // 0 * inf + 1
   CHECK(Bits(Lane(vmaxfp_ps(a, b), 0)) == 0x7FC00203);
   CHECK(Bits(Lane(vminfp_ps(a, b), 0)) == 0x7FC00203);
