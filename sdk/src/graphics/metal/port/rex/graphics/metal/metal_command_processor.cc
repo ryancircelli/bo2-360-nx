@@ -10981,7 +10981,10 @@ void MetalCommandProcessor::SyncGpuOutputToGuest(bool discard) {
     EndRenderEncoder(RenderEncoderEndReason::kResolveNeedsBoundary);
     FlushCommandBufferAndWait(5000000000ULL, "read-watch savepoint");
     // The copy below takes ranges up to the completed submission, which completion handlers advance after the wait.
-    DrainForCheckpoint();
+    // Keep waiting on a drain timeout: the save point would otherwise snapshot guest memory with stale resolves.
+    for (int tries = 1; !DrainForCheckpoint(); ++tries) {
+      REXLOG_WARN("[read-watch] savepoint sync: GPU drain not finished after {} s, still waiting", tries * 5);
+    }
   }
   auto lock = rex::thread::global_critical_region::AcquireDirect();
   if (!discard) {
