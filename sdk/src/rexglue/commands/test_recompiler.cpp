@@ -13,6 +13,7 @@
 #include <array>
 #include <charconv>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -88,6 +89,23 @@ std::map<size_t, std::string> ParseMapFile(const std::string& mapPath) {
 
 std::vector<uint8_t> ParseHexBytes(const std::string& hex) {
   std::vector<uint8_t> result;
+  // Preserve Xenia's test annotation parser for bracketed byte lists. The expected
+  // values in those files were authored against its two-character slicing
+  // (including the separators), so normalizing the commas changes the test data.
+  if (hex.find('[') != std::string::npos || hex.find(',') != std::string::npos) {
+    size_t i = 0;
+    while (i < hex.size()) {
+      while (i < hex.size() && hex[i] == ' ')
+        ++i;
+      if (i >= hex.size())
+        break;
+      auto pair = hex.substr(i, 2);
+      result.push_back(static_cast<uint8_t>(std::strtoul(pair.c_str(), nullptr, 16)));
+      i += 2;
+    }
+    return result;
+  }
+
   size_t i = 0;
   while (i < hex.size()) {
     while (i < hex.size() && (std::isspace(static_cast<unsigned char>(hex[i])) || hex[i] == ',' ||
