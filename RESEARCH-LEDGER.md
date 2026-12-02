@@ -24,3 +24,4 @@
 - Read project coordination material: `~/dev/bo2-mac-port/WORKFLOW.md` and `reports/stub-audit.md` for the laptop-only test workflow and imported-function ranking.
 - Read prior backfill reports under `/tmp/bo2/stub-backfill-{gate,krnl,krnl-rest,krnl2,net,xam,xamui}/` to avoid repeating prior survey and implementation work. These are local project reports; no external implementation source was copied.
 - Read the repository's existing kernel/XAM unit tests and the round-one branch history. Xenia-canary behavior is cited in the existing audit and round-one report; this batch uses only local SDK implementations and documented contracts. No outside source code copied.
+- Read the remote drawer-laptop compiler log for the first wired test build (`/home/ryanr/bo2-worker/ci/results/6f80d28657/build.log`, read-only via SSH) to diagnose mapped-pointer type errors; no external source implementation read.

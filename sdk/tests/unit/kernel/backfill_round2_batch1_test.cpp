@@ -48,10 +48,10 @@ TEST_CASE("Backfilled task and inactivity APIs return success", "[kernel][xam]")
 }
 
 TEST_CASE("Backfilled audio volume getter initializes its output", "[kernel][audio]") {
-  float volume = -99.0f;
+  be_f32 volume = -99.0f;
   CHECK(rex::kernel::xboxkrnl::XAudioGetVoiceCategoryVolume_entry(
             0, mapped_f32::from_host(&volume)) == X_ERROR_SUCCESS);
-  CHECK(volume == 1.0f);
+  CHECK(float(volume) == 1.0f);
 }
 
 TEST_CASE("Backfilled system command buffer writes the console markers", "[kernel][video]") {
@@ -76,6 +76,6 @@ TEST_CASE("XamFree releases a system heap allocation", "[kernel][xam]") {
   REQUIRE(runtime.Setup(std::move(config)) == X_STATUS_SUCCESS);
   uint32_t address = runtime.memory()->SystemHeapAlloc(32);
   REQUIRE(address != 0);
-  CHECK(rex::kernel::xam::XamFree_entry(mapped_u32(address)) == X_ERROR_SUCCESS);
+  CHECK(rex::kernel::xam::XamFree_entry(mapped_u32(nullptr, address)) == X_ERROR_SUCCESS);
   runtime.Shutdown();
 }
