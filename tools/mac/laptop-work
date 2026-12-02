@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Submit bounded CPU work to the drawer laptop and fetch runq results."""
+import argparse
+import os
+import pathlib
+import shlex
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORKER = ROOT / "tools/laptop/moves_replay_worker.py"
+RUNQ = pathlib.Path.home() / "Games/Xbox360/bo2-build/runq/bin/runq"
+HOST = os.environ.get("DRAWER_HOST", "ryanr@100.73.92.76")
+
+
+def run(argv):
+    return subprocess.run([str(x) for x in argv], check=False)
+
+
+def submit(args):
+    cmd = [str(RUNQ), "submit", "--where", "laptop", "--timeout", str(args.timeout),
+           "--name", "laptop-" + args.task, "--input", str(WORKER), "--", "python3",
+           "{IN}/moves_replay_worker.py", args.task, *args.task_args]
+    return run(cmd).returncode
+
+
+def fetch(args):
+    rc = run([RUNQ, "wait", args.job]).returncode
+    result_rc = run([RUNQ, "result", args.job]).returncode
+    done = RUNQ.parent.parent / "done" / args.job
+    print(f"Artifacts: {done}")
+    return rc or result_rc
+
+
+def install_canary(_args):
+    remote = "~/bo2-worker/ppc-canary/nightly"
+    if run(["ssh", "-o", "ConnectTimeout=15", HOST, f"mkdir -p {remote}"]).returncode:
+        return 2
+    for src, dest in ((ROOT / "tools/laptop/nightly/run-ppc-canary.sh", f"{remote}/run-ppc-canary.sh"),
+                      (WORKER, f"{remote}/../moves_replay_worker.py"),
+                      (pathlib.Path.home() / "dev/bo2-mac-port/tools/run2.sh", f"{remote}/run2.sh")):
+        if not src.is_file():
+            print(f"missing required file: {src}", file=sys.stderr)
+            return 2
+        if run(["scp", "-q", str(src), f"{HOST}:{dest}"]).returncode:
+            return 2
+    remote_py = (
+        "import subprocess; p=subprocess.run(['crontab','-l'],capture_output=True,text=True); "
+        "lines=[x for x in p.stdout.splitlines() if 'bo2-ppc-canary' not in x]; "
+        "lines.append('0 2 * * * $HOME/bo2-worker/ppc-canary/nightly/run-ppc-canary.sh # bo2-ppc-canary'); "
+        "subprocess.run(['crontab','-'],input='\\n'.join(lines)+'\\n',text=True,check=True)"
+    )
+    remote_cmd = "chmod +x ~/bo2-worker/ppc-canary/nightly/run-ppc-canary.sh && python3 -c " + shlex.quote(remote_py)
+    if run(["ssh", "-o", "ConnectTimeout=15", HOST, remote_cmd]).returncode:
+        return 2
+    print("Installed the daily 02:00 laptop PPC canary cron job.")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("submit", help="queue replay, shader, or ctest work on the laptop")
+    p.add_argument("task", choices=("replay", "shaders", "ctest"))
+    p.add_argument("--timeout", type=int, default=900, help="runq timeout in seconds (maximum 900)")
+    p.add_argument("task_args", nargs=argparse.REMAINDER)
+    p.set_defaults(func=submit)
+    p = sub.add_parser("fetch", help="wait for a laptop job and print its result")
+    p.add_argument("job"); p.set_defaults(func=fetch)
+    p = sub.add_parser("canary-install", help="install/update the nightly laptop PPC canary")
+    p.set_defaults(func=install_canary)
+    args = parser.parse_args()
+    if args.action == "submit" and not 1 <= args.timeout <= 900:
+        parser.error("--timeout must be between 1 and 900 seconds")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
