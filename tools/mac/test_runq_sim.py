@@ -357,6 +357,52 @@ class Sim(unittest.TestCase):
         self.run_until(d, lambda: self.state_of(perf) == 'done', 1800, what='perf job runs beside a live session')
         self.run_until(d, lambda: all(self.state_of(i) == 'done' for i in ords), 3600, what='ordinary jobs drain')
 
+    def test_fresh_daemon_skips_idle_ordinary_window_without_history(self):
+        self.write_config(dict(ord_window_s=60, ord_min_s=60, long_job_s=0))
+        # The ordinary job's estimate exceeds the window plus grace. Both jobs run briefly in the fake process table.
+        ordinary = self.submit(secs=3, timeout_s=600)
+        solo = self.submit(secs=3, timeout_s=30, klass=q.CLASSES['proof'], solo=True, owner='agent-b')
+        d = q.Daemon()
+        d.log = lambda msg: self.log.append((self.clock.t, msg))
+        self.assertFalse(hasattr(d, 'hist'))
+        self.assertEqual(d.phase['phase'], 'ord')
+        self.assertEqual(d.jobs, {})
+        self.assertEqual([self.state_of(jid) for jid in (ordinary, solo)], ['queued', 'queued'])
+
+        tick = d.tick
+        attempts = 0
+        states = []
+
+        def bounded_tick():
+            nonlocal attempts
+            if attempts == 12:
+                return True
+            attempts += 1
+            self.world.advance()
+            exiting = tick()
+            state = (d.phase['phase'], self.state_of(solo), self.state_of(ordinary))
+            states.append(state)
+            return exiting or state[2] == 'done'
+
+        # The daemon process normally owns these descriptors until exit.
+        lock_path = os.path.join(self.cache, 'daemon.lock')
+        real_open = os.open
+
+        def open_for_run(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if path in (lock_path, q.FIFO):
+                self.addCleanup(os.close, fd)
+            return fd
+
+        with patch.object(q, 'DAEMON_LOCK', lock_path), patch.object(os, 'open', open_for_run), \
+             patch.object(signal, 'signal'), patch.object(d, 'tick', bounded_tick):
+            d.run()
+
+        self.assertEqual([msg for _, msg in self.log if 'tick failed' in msg], [])
+        self.assertEqual(states[:1], [('solo', 'running', 'queued')])
+        self.assertIn(('ord', 'done', 'running'), states)
+        self.assertEqual(states[-1:], [('ord', 'done', 'done')])
+
     # runq-aging (11-27: bench jobs waited 6 h behind a steady stream of higher-class jobs)
     def test_aged_job_outranks_higher_class(self):
         self.write_config(dict(slots=1))

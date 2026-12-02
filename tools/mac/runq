@@ -46,10 +46,10 @@
 
 Spool: ~/Games/Xbox360/bo2-build/runq/{queue,running,done,jobs,builds,bin}; config.json there overrides slots (3),
 idle_cap (16), run_cap (12), game_cap (4). A single detached daemon (lock file daemon.lock) runs at most `slots` jobs at normal
-priority and charges each job at least one game slot against `game_cap`. `--games N` reserves N slots before launch; otherwise
-live game processes are charged as they appear. Processes that push observed usage over `game_cap` are SIGSTOPped. Jobs run in
-class order with owner turns (see submit), enforce timeouts, kill only their own children (each job's own process group), and hold
-back build tokens while a game runs. Any runq/buildq command starts it when it is not running.
+priority and charges each job at least one game slot against `game_cap`. `--games N` reserves N slots before launch;
+otherwise live game processes are charged as they appear. Processes that push observed usage over `game_cap` are SIGSTOPped.
+Jobs run in class order with owner turns (see submit), enforce timeouts, kill only their own children (each job's own process
+group), and hold back build tokens while a game runs. Any runq/buildq command starts it when it is not running.
 result.json records the slot count, solo, and the games running during the job (conditions.games_start / games_mean /
 games_max, full_speed = no other game at any sample), so a 3-game run is never read as a full-speed one.
 """
@@ -253,6 +253,11 @@ def is_game_proc(p):
     return exe in GAME_EXES or any(os.path.exists(os.path.join(d, lib)) for lib in ('librexruntime.dylib', 'librexapp.dylib'))
 
 
+def is_stray_test_game(p):
+    """A game started outside runq's job tree and not from ~/Games/Launchers (the owner's apps): frozen in solo runs."""
+    return is_game_proc(p) and 'Games/Launchers' not in p['command']
+
+
 def game_reservation(job):
     """Game slots reserved by a job; old manifests default to one game."""
     try:
@@ -266,22 +271,25 @@ def job_game_pids(procs, root, excluded=()):
     tree = process_descendants(procs, root)
     candidates = [p for p in procs if p['pid'] in tree and is_game_proc(p)
                   and p['pid'] not in excluded and not str(p.get('state', '')).startswith(('Z', 'T'))]
-    # A renamed bundle's launcher shares its runtime libraries with the game; prefer the known game executable.
+    # Renamed bundles can leave their human-readable launcher beside the game process;
+    # both have the runtime libraries, but only the game executable consumes a game slot.
     known = [p for p in candidates if p['exe'] in GAME_EXES]
     return sorted(p['pid'] for p in (known or candidates))
 
 
 def game_slots_admit(used, requested, cap):
+    """Simulator/daemon admission rule for weighted game slots."""
     return requested <= cap and used + requested <= cap
 
 
 def game_slot_usage(jobs, procs, excluded=()):
-    """Charge each running job at least its reservation, or more when extra games are live."""
+    """Current game-slot charge: each job holds max(its reservation, its live game count)."""
     return sum(max(game_reservation(j['job']), len(job_game_pids(procs, j['proc'].pid, excluded)))
                for j in jobs)
 
 
 def game_overflow_pids(jobs, procs, cap, external=0):
+    """Excess live game PIDs to stop so observed process usage returns to cap when possible."""
     usage = game_slot_usage(jobs, procs) + external
     if usage <= cap:
         return []
@@ -293,7 +301,7 @@ def game_overflow_pids(jobs, procs, cap, external=0):
 
 
 def stop_game_overflow(jobs, procs, cap, external=0, kill=os.kill):
-    """Stop excess live game processes until observed usage fits the global cap when possible."""
+    """SIGSTOP as many excess live game processes as needed to return observed usage to the cap."""
     stopped = []
     for pid, jid in game_overflow_pids(jobs, procs, cap, external):
         try:
@@ -302,11 +310,6 @@ def stop_game_overflow(jobs, procs, cap, external=0, kill=os.kill):
         except (ProcessLookupError, PermissionError):
             pass
     return stopped
-
-
-def is_stray_test_game(p):
-    """A game started outside runq's job tree and not from ~/Games/Launchers (the owner's apps): frozen in solo runs."""
-    return is_game_proc(p) and 'Games/Launchers' not in p['command']
 
 
 def orphan_games(procs, live_roots, has_mute_env, min_age_s=ORPHAN_GAME_MIN_AGE_S):
@@ -2235,6 +2238,8 @@ class Daemon:
     def sample(self, j, t):
         la = loadavg()
         compilers = compiler_processes()
+        if compilers is not None:
+            j['game_processes'] = job_game_pids(PROCESS_SNAPSHOT, j['proc'].pid)
         stopped_pids = confirmed_stopped_pids(j.get('quiet_pids', []), PROCESS_SNAPSHOT) \
             if compilers is not None else set()
         ab = active_builds(stopped_pids)
@@ -2923,7 +2928,7 @@ class Daemon:
         self.orphan_termed = set(orph)
 
     def enforce_game_cap(self):
-        """SIGSTOP only game processes that push current observed usage over game_cap."""
+        """Stop observed game processes that exceed global game_cap; reservations hold space before launch."""
         self.game_cap_stopped_this_tick = set()
         stopped = stop_game_overflow(list(self.jobs.values()), PROCESS_SNAPSHOT or [],
                                      int(self.c.get('game_cap', DEFAULTS['game_cap'])), len(self.outside))
@@ -3066,8 +3071,8 @@ class Daemon:
         # a lane job stopped for the solo window holds no slot: with 3 of them (live sessions, long builds) the window
         # never got a slot and the queue idled until lane_pause_max_s (sim: test_live_session_does_not_idle_queue)
         holding = lambda: sum(not v.get('lane_pids') for v in self.jobs.values())
-        game_usage = lambda: game_slot_usage(self.jobs.values(), PROCESS_SNAPSHOT or [],
-                                              getattr(self, 'game_cap_stopped_this_tick', set())) + len(self.outside)
+        reserved = lambda: game_slot_usage(self.jobs.values(), PROCESS_SNAPSHOT or [],
+                                            getattr(self, 'game_cap_stopped_this_tick', set())) + len(self.outside)
         while q and not self.stop_requested and (not paused(self.c) or pause_allow) and not solo_running and holding() < free:
             if self.phase['phase'] == 'solo':
                 self.build_interleave_until = 0.0   # builds wait for the ordinary window; the batch is short
@@ -3085,8 +3090,7 @@ class Daemon:
             lane_ok = sum(bool(v.get('lane')) for v in self.jobs.values()) < LANE_MAX
             for qf in q:
                 job = rjson(os.path.join(D['queue'], qf)) or {}
-                if not game_slots_admit(game_usage(), game_reservation(job),
-                                        int(self.c.get('game_cap', DEFAULTS['game_cap']))):
+                if not game_slots_admit(reserved(), game_reservation(job), int(self.c.get('game_cap', DEFAULTS['game_cap']))):
                     continue
                 if not phase_admits(self.phase, is_solo(job), time.time(), machine_empty,
                                     estimate_s(job, self.hist), time.time() - job.get('submitted_t', time.time()),
@@ -3782,7 +3786,7 @@ def cmd_submit(argv):
                     help='the job measures its own speed/frame timing or proves a frame-rate-dependent bug; required '
                          'for --solo (and class perf) on --scene/-- CMD jobs that get no FPS from runq')
     ap.add_argument('--games', type=int,
-                    help='reserve N game slots for this job (default: 1); use when launching multiple game copies')
+                    help='reserve N game slots for this job (default: 1); required when launching multiple game copies')
     ap.add_argument('--urgent', action='store_true', help='class-perf only: request an immediate one-job speed batch')
     ap.add_argument('--timeout', type=int)
     ap.add_argument('--where', choices=('mac', 'any', 'laptop'), default=None)
@@ -3825,9 +3829,8 @@ def cmd_submit(argv):
         sys.exit('runq submit: --urgent is only valid for class perf')
     if a.games is not None and a.games < 1:
         sys.exit('runq submit: --games must be at least 1')
-    cap = int(cfg().get('game_cap', DEFAULTS['game_cap']))
-    if a.games is not None and a.games > cap:
-        sys.exit(f'runq submit: --games {a.games} exceeds game_cap {cap}')
+    if a.games is not None and a.games > int(cfg().get('game_cap', DEFAULTS['game_cap'])):
+        sys.exit(f'runq submit: --games {a.games} exceeds game_cap {cfg().get("game_cap", DEFAULTS["game_cap"])}')
     solo = a.solo if a.solo is not None else klass == CLASSES['perf']
     if a.quiet_machine:
         solo = True
@@ -4860,6 +4863,29 @@ def test_phases(bump_waiting):
     print('runq window self-test passed')
 
 
+def test_games_cap_simulator():
+    """Simulator case: observed copies use game slots; over-cap copies stop, declared N reserves N up front."""
+    cap = 4
+    jobs = [{'id': 'ordinary'}, {'id': 'copies', 'games': 3}]
+    assert game_slots_admit(0, game_reservation(jobs[0]), cap)
+    used = game_reservation(jobs[0])
+    assert game_slots_admit(used, game_reservation(jobs[1]), cap)
+    used += game_reservation(jobs[1])
+    assert used == 4 and not game_slots_admit(used, 1, cap)
+    assert not game_slots_admit(0, 5, cap)
+    # A default one-slot wrapper may use available headroom; only overflow beyond global cap is stopped.
+    root = {'pid': 10, 'ppid': 1, 'exe': 'runq-job', 'command': 'runq-job'}
+    live_procs = [dict(root)] + [{'pid': i, 'ppid': 10, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
+                                 for i in range(101, 105)]
+    runtime_job = {'job': {'id': 'multi'}, 'proc': type('P', (), {'pid': 10})()}
+    assert game_slot_usage([runtime_job], live_procs) == 4
+    assert game_overflow_pids([runtime_job], live_procs, 3) == [(104, 'multi')]
+    # An explicit reservation continues to hold its N slots even before all copies launch.
+    reserved_job = {'job': {'id': 'declared', 'games': 3}, 'proc': type('P', (), {'pid': 10})()}
+    assert game_slot_usage([reserved_job], [root]) == 3
+    print('runq game-cap simulator passed: default one slot, explicit weighted reservation, overflow refusal')
+
+
 
 def main():
     if os.path.basename(sys.argv[0]) == 'buildq':
@@ -4993,6 +5019,8 @@ def main():
         if os.environ.get('RUNQ_PERF_GUARD') == 'true' and not perf_build_gate():
             sys.exit(2)
         os.execvpe(argv[0], argv, os.environ)
+    elif sub == '_test-games-cap':
+        test_games_cap_simulator()
     elif sub == '_test-build-interleave':
         fake = [{'id': 'perf-a', 'class': CLASSES['perf'], 'solo': True},
                 {'id': 'perf-b', 'class': CLASSES['perf'], 'solo': True},
