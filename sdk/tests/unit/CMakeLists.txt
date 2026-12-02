@@ -211,6 +211,10 @@ add_executable(xam_nui_tests kernel/xam_nui_test.cpp)
 target_link_libraries(xam_nui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_nui_tests COMMAND xam_nui_tests)
 
+add_executable(xam_voice_tests kernel/xam_voice_test.cpp)
+target_link_libraries(xam_voice_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_voice_tests COMMAND xam_voice_tests)
+
 add_executable(xam_show_ui_tests kernel/xam_show_ui_test.cpp)
 target_link_libraries(xam_show_ui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_show_ui_tests COMMAND xam_show_ui_tests)
