@@ -285,7 +285,7 @@ target_include_directories(xam_info_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(xam_info_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_info_tests COMMAND xam_info_tests)
 
-add_executable(kernel_stub_returns_tests kernel/stub_returns_test.cpp)
+add_executable(kernel_stub_returns_tests kernel/stub_returns_test.cpp kernel/backfill_round2_batch1_test.cpp)
 target_include_directories(kernel_stub_returns_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(kernel_stub_returns_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME kernel_stub_returns_tests COMMAND kernel_stub_returns_tests)
