@@ -846,6 +846,9 @@ def bench_savepoint(a):
             if not os.path.isfile(dest):
                 txt = os.path.join(b.out, 'gate.txt')
                 return None, 'could not make this build save: ' + (open(txt).read().strip() if os.path.exists(txt) else 'no gate result')
+            sup = os.path.join(b.out, 'support')   # the profile the save was made in: files the guest holds open must exist at load
+            if os.path.isdir(sup) and not os.path.exists(dest + '.support'):
+                subprocess.run(['cp', '-cR', sup, dest + '.support'], check=True)
     return dest, None
 
 
@@ -980,6 +983,9 @@ def run_inner(a):
         if not sp:
             return out_line('FAIL', 'bench', a.game, why, a.out, a.out)
         a.savepoint = sp
+        seed = sp + '.support'
+        if os.path.isdir(seed) and not os.path.exists(os.path.join(a.out, 'support')):
+            subprocess.run(['cp', '-cR', seed, os.path.join(a.out, 'support')], check=True)
     if a.savepoint:   # the game starts at the saved moment: no route, no fast-forward
         a.savepoint = savepoint_path(a.game, a.savepoint)
         if not os.path.isfile(a.savepoint):
