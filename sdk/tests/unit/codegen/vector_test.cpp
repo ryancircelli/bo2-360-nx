@@ -56,6 +56,12 @@ float Lane(simde__m128 v, int i) {
   return o[i];
 }
 
+float FromBits(uint32_t bits) {
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
 }  // namespace
 
 TEST_CASE("vmaxuw is emitted as unsigned max", "[codegen][vector]") {
@@ -94,4 +100,19 @@ TEST_CASE("vexptefp handles out-of-range inputs", "[vector]") {
   CHECK(std::fabs(Lane(r, 1) - 1.0f) < 1e-3f);
   CHECK(std::fabs(Lane(r, 2) - 2.0f) < 2e-3f);
   CHECK(std::fabs(Lane(r, 3) - 0.5f) < 1e-3f);
+}
+
+TEST_CASE("VMX fused math and min/max preserve console NaN and denormal rules", "[vector]") {
+  using namespace rex::ppc;
+  const auto a = V(FromBits(0x7FC00203), FromBits(0x80000001), 0.0f, 1.0f);
+  const auto c = V(FromBits(0x7FC00303), 0.0f, INFINITY, 2.0f);
+  const auto b = V(FromBits(0x7FC00403), 0.0f, 1.0f, 3.0f);
+
+  CHECK(Bits(Lane(vmaddfp_ps(a, c, b), 0)) == 0x7FC00203);
+  CHECK(Bits(Lane(vnmsubfp_ps(a, c, b), 0)) == 0x7FC00203);
+  CHECK(Bits(Lane(vmaddfp_ps(a, c, b), 2)) == 0x7FC00000);  // 0 * inf + 1
+  CHECK(Bits(Lane(vmaxfp_ps(a, b), 0)) == 0x7FC00203);
+  CHECK(Bits(Lane(vminfp_ps(a, b), 0)) == 0x7FC00203);
+  CHECK(Bits(Lane(vmaxfp_ps(a, c), 1)) == 0x00000000);  // -denormal flushes to -0; max(-0,+0)=+0
+  CHECK(Bits(Lane(vminfp_ps(a, c), 1)) == 0x80000000);  // min(-0,+0)=-0
 }

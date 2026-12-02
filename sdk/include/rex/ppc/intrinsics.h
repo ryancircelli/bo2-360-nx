@@ -33,6 +33,83 @@
 
 namespace rex::ppc {
 
+namespace detail {
+
+inline uint32_t VmxFloatBits(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+inline float VmxFloatFromBits(uint32_t bits) {
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+inline float VmxFlushDenormal(float value) {
+  return (VmxFloatBits(value) & 0x7F800000u) == 0 && (VmxFloatBits(value) & 0x007FFFFFu)
+             ? VmxFloatFromBits(VmxFloatBits(value) & 0x80000000u)
+             : value;
+}
+
+inline bool VmxIsNaNBits(uint32_t bits) {
+  return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0;
+}
+
+template <typename Op>
+inline simde__m128 VmxFloat3Ps(simde__m128 av, simde__m128 bv, simde__m128 cv, Op op) {
+  float a[4], b[4], c[4], out[4];
+  simde_mm_storeu_ps(a, av);
+  simde_mm_storeu_ps(b, bv);
+  simde_mm_storeu_ps(c, cv);
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t ab = VmxFloatBits(a[i]), bb = VmxFloatBits(b[i]), cb = VmxFloatBits(c[i]);
+    // VA-form operations use vA, vC, vB priority; callers pass (vA, vC, vB).
+    if (VmxIsNaNBits(ab)) out[i] = VmxFloatFromBits(ab | 0x00400000u);
+    else if (VmxIsNaNBits(bb)) out[i] = VmxFloatFromBits(bb | 0x00400000u);
+    else if (VmxIsNaNBits(cb)) out[i] = VmxFloatFromBits(cb | 0x00400000u);
+    else {
+      const float result = op(VmxFlushDenormal(a[i]), VmxFlushDenormal(b[i]), VmxFlushDenormal(c[i]));
+      out[i] = VmxFlushDenormal(std::isnan(result) ? VmxFloatFromBits(0x7FC00000u) : result);
+    }
+  }
+  return simde_mm_loadu_ps(out);
+}
+
+template <bool IsMax>
+inline simde__m128 VmxMinMaxPs(simde__m128 av, simde__m128 bv) {
+  float a[4], b[4], out[4];
+  simde_mm_storeu_ps(a, av);
+  simde_mm_storeu_ps(b, bv);
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t ab = VmxFloatBits(a[i]), bb = VmxFloatBits(b[i]);
+    if (VmxIsNaNBits(ab)) out[i] = VmxFloatFromBits(ab | 0x00400000u);
+    else if (VmxIsNaNBits(bb)) out[i] = VmxFloatFromBits(bb | 0x00400000u);
+    else {
+      const float x = VmxFlushDenormal(a[i]), y = VmxFlushDenormal(b[i]);
+      float result;
+      if (x == y) result = std::signbit(x) ? (IsMax ? y : x) : (IsMax ? x : y);
+      else result = IsMax ? (x > y ? x : y) : (x < y ? x : y);
+      out[i] = VmxFlushDenormal(result);
+    }
+  }
+  return simde_mm_loadu_ps(out);
+}
+
+}  // namespace detail
+
+inline simde__m128 vmaddfp_ps(simde__m128 a, simde__m128 c, simde__m128 b) {
+  return detail::VmxFloat3Ps(a, c, b, [](float x, float y, float z) { return std::fmaf(x, y, z); });
+}
+
+inline simde__m128 vnmsubfp_ps(simde__m128 a, simde__m128 c, simde__m128 b) {
+  return detail::VmxFloat3Ps(a, c, b, [](float x, float y, float z) { return -std::fmaf(x, y, -z); });
+}
+
+inline simde__m128 vmaxfp_ps(simde__m128 a, simde__m128 b) { return detail::VmxMinMaxPs<true>(a, b); }
+inline simde__m128 vminfp_ps(simde__m128 a, simde__m128 b) { return detail::VmxMinMaxPs<false>(a, b); }
+
 //=============================================================================
 // Vector Load/Store Mask Tables
 //=============================================================================
