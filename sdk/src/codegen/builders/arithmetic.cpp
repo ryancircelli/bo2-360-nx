@@ -190,7 +190,7 @@ bool build_mullwo(BuilderContext& ctx) {
   const auto rA = ctx.r(ctx.insn.operands[1]);
   const auto rB = ctx.r(ctx.insn.operands[2]);
   ctx.println("{}.s64 = int64_t({}.s32) * int64_t({}.s32);", ctx.temp(), rA, rB);
-  ctx.println("{}.s64 = int32_t({}.s64);", rD, ctx.temp());
+  ctx.println("{}.s64 = {}.s64;", rD, ctx.temp());
   ctx.println("{}.ov = {}.s64 < INT32_MIN || {}.s64 > INT32_MAX;", ctx.xer(), ctx.temp(),
               ctx.temp());
   ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
@@ -249,7 +249,7 @@ bool build_nego(BuilderContext& ctx) {
   auto rD = ctx.r(ctx.insn.operands[0]);
   auto rA = ctx.r(ctx.insn.operands[1]);
   ctx.println("{}.s64 = static_cast<int64_t>(-{}.u64);", rD, rA);
-  ctx.println("{}.ov = {}.s64 == INT64_MIN;", ctx.xer(), rA);
+  ctx.println("{}.ov = {}.s32 == INT32_MIN;", ctx.xer(), rA);
   ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
   emitRecordFormCompare(ctx);
   return true;
@@ -281,7 +281,7 @@ bool build_subfco(BuilderContext& ctx) {
   auto rB = ctx.r(ctx.insn.operands[2]);
   ctx.println("{}.ca = {}.u32 >= {}.u32;", ctx.xer(), rB, rA);
   ctx.println("{}.u64 = {}.u64 - {}.u64;", rD, rB, rA);
-  ctx.println("{}.ov = ((({}.s64 ^ {}.s64) & ({}.s64 ^ {}.s64)) < 0);", ctx.xer(), rB, rA, rB,
+  ctx.println("{}.ov = ((({}.s32 ^ {}.s32) & ({}.s32 ^ {}.s32)) < 0);", ctx.xer(), rB, rA, rB,
               rD);
   ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
   emitRecordFormCompare(ctx);
