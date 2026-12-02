@@ -37,7 +37,9 @@ inline simde__m128 Dot4(simde__m128 a, simde__m128 b) {
   } else if ((bits & 0x7F800000u) == 0) {
     bits &= 0x80000000u;
   }
-  return simde_mm_castsi128_ps(simde_mm_set1_epi32(static_cast<int32_t>(bits)));
+  float broadcast;
+  std::memcpy(&broadcast, &bits, sizeof(broadcast));
+  return simde_mm_set1_ps(broadcast);
 }
 
 }  // namespace bo2zm::vmx
