@@ -14,8 +14,7 @@ u32 XamSessionRefObjByHandle_entry(u32, mapped_u32);
 u32 XamTaskCloseHandle_entry(u32);
 u32 XamEnableInactivityProcessing_entry(u32, u32);
 u32 XamFree_entry(mapped_u32);
-u32 XamShowMessageBoxUIEx_entry(u32, mapped_wstring, mapped_wstring, u32, mapped_u32, u32,
-                                u32, u32, mapped_u32, mapped_void);
+u32 XamContentGetLicenseMask_entry(mapped_u32, mapped_void);
 }  // namespace rex::kernel::xam
 
 namespace rex::kernel::xboxkrnl {
@@ -64,9 +63,11 @@ TEST_CASE("Backfilled system command buffer writes the console markers", "[kerne
   for (size_t i = sizeof(uint32_t); i < command.size(); ++i) CHECK(command[i] == 0);
 }
 
-TEST_CASE("Message box Ex rejects an unavailable local user", "[kernel][xam][ui]") {
-  CHECK(rex::kernel::xam::XamShowMessageBoxUIEx_entry(
-            4, {}, {}, 0, {}, 0, 0, 0, {}, {}) == X_ERROR_NO_SUCH_USER);
+TEST_CASE("Content license query initializes its output mask", "[kernel][xam][content]") {
+  be_u32 mask = 0xDEADBEEF;
+  CHECK(rex::kernel::xam::XamContentGetLicenseMask_entry(
+            mapped_u32::from_host(&mask), {}) == X_ERROR_SUCCESS);
+  CHECK(mask == 0);
 }
 
 TEST_CASE("XamFree releases a system heap allocation", "[kernel][xam]") {
