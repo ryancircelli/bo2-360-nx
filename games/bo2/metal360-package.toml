@@ -41,7 +41,8 @@ metal_present_drawables = 2
 [app]
 bundle_name = "Black Ops II"
 bundle_id_suffix = "bo2"
-support_name = "bo2-360"
+bundle_id = "io.github.ryancircelli.bo2-360-nx"
+support_name = "bo2-360-nx"
 microphone = "Black Ops II uses the microphone for in-game voice chat."
 
 [native]
