@@ -355,6 +355,13 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state, stream::ByteStream* 
   auto res = kernel_state->file_system()->OpenFile(nullptr, abs_path,
                                                    rex::filesystem::FileDisposition::kOpen, access,
                                                    is_directory, false, &vfs_file, &action);
+  if (res == 0xC000000F) {
+    // The file existed when the save was written (a cache/save file made at runtime) but this
+    // fresh launch's partition lacks it: recreate it empty so later writes land on a real file.
+    res = kernel_state->file_system()->OpenFile(nullptr, abs_path,
+                                                rex::filesystem::FileDisposition::kOpenIf, access,
+                                                is_directory, false, &vfs_file, &action);
+  }
   if (XFAILED(res)) {
     REXSYS_ERROR("Failed to open XFile {:08X} ({}): error {:08X}", file->handle(), abs_path, res);
     return object_ref<XFile>(file);
