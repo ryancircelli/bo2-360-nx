@@ -1832,6 +1832,7 @@ class Daemon:
         self.outside_builds = []   # CPU-active build processes no buildq build owns: [{pid, exe, cwd}] (runq status)
         self.outside_builds_t = 0.0
         st = rjson(STATE) or {}
+        self.previous_running = st.get('running') or {}
         self.last_start = st.get('last_start_by_owner') or {}
         self.phase = st.get('phase') or new_phase('ord', time.time())
         self.last_external_build_activity = restorable_external_activity(
@@ -2880,11 +2881,16 @@ class Daemon:
                 rec = rjson(os.path.join(D['running'], f[:-5] + '.run.json')) or {}
                 if job and rec.get('pid') and alive(rec['pid']):
                     st = time.mktime(time.strptime(rec['started'], '%Y-%m-%d %H:%M:%S'))
+                    prior = self.previous_running.get(job['id'], {})
                     self.jobs[job['id']] = {'proc': Adopted(rec['pid'], job['out']), 'job': job, 'slot': rec['slot'],
                                             'start': st, 'samples': [], 'next_sample': 0.0,
                                             'load_start': rec.get('load_start'), 'killing': 0.0,
                                             'games_start': rec.get('games_start'), 'adopted': True,
-                                            'quiet_pids': rec.get('quiet_pids', [])}
+                                            'quiet_pids': rec.get('quiet_pids', []),
+                                            # STATE is written every tick and includes the accumulated
+                                            # lane pause duration. Keep it across adoption so stopped wall
+                                            # time does not consume the job timeout.
+                                            'paused_s': max(0.0, float(prior.get('paused_s', 0.0)))}
                     if job.get('quiet_machine'):
                         freeze = rjson(agent_freeze_file(job['id'])) or {}
                         deadline = st + job_timeout_s(job)

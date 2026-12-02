@@ -701,6 +701,29 @@ class Sim(unittest.TestCase):
         self.assertNotIn(straggler, self.stopped_pids())
         self.assertFalse(Path(q.D['running'], live + '.lanestop').exists())
 
+    def test_adoption_restores_paused_time_before_enforcing_job_timeout(self):
+        d = self.daemon()
+        ordinary = self.submit(secs=5000, timeout_s=900, name='ordinary-timeout')
+        d.tick()
+        d.jobs[ordinary]['lane'] = True
+        solo = self.submit(secs=5000, klass=q.CLASSES['perf'], solo=True, name='solo-hold')
+        d.phase = q.new_phase('solo', self.clock.t)
+        d.tick()
+        d.tick()
+        self.assertTrue(d.jobs[ordinary].get('lane_pids'))
+        self.assertEqual(self.state_of(solo), 'running')
+
+        self.run_for(d, 851)  # ordinary has 850 s active time and is frozen through this interval
+        self.assertGreaterEqual((q.rjson(q.STATE) or {})['running'][ordinary]['paused_s'], 850)
+        self.crash(d)
+        self.clock.sleep(100)  # 950 s wall elapsed, but only 850 s were paused
+
+        adopted = self.daemon()
+        self.assertGreaterEqual(adopted.jobs[ordinary]['paused_s'], 850)
+        adopted.tick()
+        self.assertEqual(self.state_of(ordinary), 'running')
+        self.assertTrue(self.world.alive(adopted.jobs[ordinary]['proc'].pid))
+
     def test_tick_exception_does_not_end_daemon(self):
         d = q.Daemon()
         d.log = lambda msg: self.log.append((self.clock.t, msg))
