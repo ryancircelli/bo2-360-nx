@@ -102,7 +102,7 @@ if [ -z "$portoff" ] && [ -z "${REX_NET_SYSTEM_PORT_OFFSET:-}" ] && [[ " ${envs[
 fi
 
 # ---- stop leftovers ----
-pat="${app:-$exe}"; pat="$(cd "$(dirname "$pat")" && pwd)/$(basename "$pat")"; [ -n "$app" ] && pat="$pat/Contents/MacOS/$gamebinary"
+pat="${app:-$exe}"; pat="$(cd "$(dirname "$pat")" && pwd -P)/$(basename "$pat")"; [ -n "$app" ] && pat="$pat/Contents/MacOS/$gamebinary"
 # PIDs whose command is exactly the game binary (never kill by name or pattern).
 game_pids() { local p c; for p in $(pgrep -f "$pat" 2>/dev/null); do c="$(ps -o command= -p "$p" 2>/dev/null)"; { [ "$c" = "$pat" ] || [[ "$c" == "$pat "* ]]; } && echo "$p"; done; }
 kill_game() { local sig="$1" p; for p in $(game_pids); do kill "$sig" "$p" 2>/dev/null; done; }
