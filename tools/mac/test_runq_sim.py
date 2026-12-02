@@ -484,6 +484,32 @@ class Sim(unittest.TestCase):
         self.assertNotEqual(self.state_of(solo_b), 'queued')
         self.assertEqual(self.state_of(waiting_ordinary), 'queued')
 
+    def test_agent_freeze_last_through_timeout_and_releases_when_job_ends(self):
+        d = self.daemon()
+        agent_pid = self.world.spawn(['sim', '99999'], None)
+        self.world.kill(agent_pid, signal.SIGSTOP)
+        solo = self.submit(secs=9999, klass=q.CLASSES['perf'], solo=True, quiet_machine=True, timeout_s=900)
+        initial = [True]
+
+        def freeze_one_target(*_args):
+            if initial[0]:
+                initial[0] = False
+                return [agent_pid]
+            return []
+
+        with patch.object(q, 'solo_freeze_targets', freeze_one_target):
+            d.tick()
+            self.assertEqual(self.state_of(solo), 'running')
+            self.assertEqual(d.jobs[solo]['agent_deadline'] - d.jobs[solo]['start'], 900)
+            self.assertIn(agent_pid, d.jobs[solo]['agent_frozen'])
+            self.run_for(d, 430)  # longer than the former 420 s cap
+            self.assertIn(agent_pid, self.stopped_pids())
+            self.world.exit(d.jobs[solo]['proc'].pid, 0)
+            d.tick()
+        self.assertEqual(self.state_of(solo), 'done')
+        self.assertNotIn(agent_pid, self.stopped_pids())
+        self.assertFalse(os.path.exists(q.agent_freeze_file(solo)))
+
     def test_no_pause_job_keeps_closing_window_blocked(self):
         d = self.daemon()
         ordinary = self.submit(secs=99999, no_pause=True, name='no-pause-soak')
