@@ -32,7 +32,6 @@
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/string.h>
-#include <rex/system/format.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/online_link.h>
 #include <rex/system/xevent.h>
@@ -1317,16 +1316,16 @@ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
 // fast, with no listen data: System Link peers are on the LAN or another copy on this Mac. A stub left *ppxnqos unset
 // and never signalled the event, so Gears' joiner sat on Loading after picking the host's match.
 REX_HOOK_RAW(__imp__NetDll_XNetQosLookup) {
-  rex::system::format::StackArgList args(ctx, base, 1);
-  const uint32_t cxna = args.get32();
-  for (int i = 0; i < 3; ++i) args.get32();  // apxna, apxnkid, apxnkey
-  const uint32_t cina = args.get32();
-  for (int i = 0; i < 2; ++i) args.get32();  // aina, adwServiceId
-  const uint32_t probes = args.get32();
-  args.get32();  // dwBitsPerSec
-  args.get32();  // dwFlags
-  const uint32_t event_handle = args.get32();
-  const uint32_t ppxnqos = args.get32();
+  // Stack arguments are 32-bit words at the start of each 8-byte slot (the titles' stubs store them with stw), not
+  // the doubleword StackArgList reads: its low half put ppxnqos on a return address and Halo 3 crashed writing it.
+  auto stack_arg = [&](uint32_t k) {
+    return uint32_t(*REX_KERNEL_MEMORY()->TranslateVirtual<rex::be<uint32_t>*>(ctx.r1.u32 + 0x54 + k * 8));
+  };
+  const uint32_t cxna = ctx.r4.u32;
+  const uint32_t cina = ctx.r8.u32;
+  const uint32_t probes = stack_arg(0);
+  const uint32_t event_handle = stack_arg(3);
+  const uint32_t ppxnqos = stack_arg(4);
   using rex::kernel::xam::XNQOS;
   using rex::kernel::xam::XNQOSINFO;
   const uint32_t n = std::min<uint32_t>(cxna + cina, 64);
