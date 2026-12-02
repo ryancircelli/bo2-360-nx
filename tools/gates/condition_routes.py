@@ -7,7 +7,31 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
+
+_UNPAUSED_BASE = 0.0
+_LAST_MONO = None
+_LOCK = threading.Lock()
+
+
+def _now():
+    global _UNPAUSED_BASE, _LAST_MONO
+    with _LOCK:
+        cur = time.monotonic()
+        if _LAST_MONO is None:
+            _LAST_MONO = cur
+            def _tick():
+                while True:
+                    time.sleep(2.0)
+                    _now()
+            threading.Thread(target=_tick, daemon=True).start()
+            return 0.0
+        dt = cur - _LAST_MONO
+        _LAST_MONO = cur
+        # A jump > 15s between 2s ticks means the process was SIGSTOPped during a runq solo window.
+        _UNPAUSED_BASE += dt if dt < 15.0 else 2.0
+        return _UNPAUSED_BASE
 
 
 FORMAT = 'gameplay-route-v1'
@@ -61,7 +85,7 @@ def horizontal_motion(a, b, game=None):
 class Runner:
     def __init__(self, adapter, recipe, out, driving):
         self.game, self.recipe, self.out, self.driving = adapter, recipe, out, driving
-        self.t0 = time.monotonic()
+        self.t0 = _now()
         self.capture_index = 0
         self.observations, self.events, self.trials = [], [], []
         self.milestones = []
@@ -74,12 +98,12 @@ class Runner:
 
     def command(self, command):
         reply = self.game.ctl(command)
-        self.events.append(dict(at=time.monotonic()-self.t0, command=command, reply=reply))
+        self.events.append(dict(at=_now()-self.t0, command=command, reply=reply))
         if not reply.startswith('ok'):
             raise RuntimeError(f'{command}: {reply or "no reply"}')
         if command.startswith('press '):
-            end = time.monotonic() + 15
-            while time.monotonic() < end and self.game.alive():
+            end = _now() + 15
+            while _now() < end and self.game.alive():
                 pad = self.game.ctl('pad')
                 if re.search(r'\btaps 0\b', pad):
                     break
@@ -91,8 +115,8 @@ class Runner:
         index = self.capture_index
         self.capture_index += 1
         png, _ = self.game.shot(f'observe-{index:04d}')
-        deadline = time.monotonic() + 30
-        while not png and self.game.alive() and time.monotonic() < deadline:
+        deadline = _now() + 30
+        while not png and self.game.alive() and _now() < deadline:
             # Control ping can answer before the first rendered frame. This is a
             # capture-ready condition, not a fixed delay before navigating.
             self.game.ctl('flush 1500', 5)
@@ -103,7 +127,7 @@ class Runner:
         words = self.driving.recognize(path)
         log = self.game.log_text()
         state = self.driving.play_state(self.recipe['game'], words, log)
-        sample = dict(at=time.monotonic()-self.t0, path=path, words=words, state=state, log_size=len(log))
+        sample = dict(at=_now()-self.t0, path=path, words=words, state=state, log_size=len(log))
         self.observations.append(sample)
         self.save()
         return sample
@@ -118,10 +142,10 @@ class Runner:
 
     def wait_for(self, before, *, timeout=12, change=6, text=None, log=None, motion_sign=None, not_text=None, navigation=False):
         """Bounded event wait, always against the capture/log offset before input."""
-        end = time.monotonic() + timeout
+        end = _now() + timeout
         offset = before['log_size']
         last = before
-        while self.game.alive() and time.monotonic() < end:
+        while self.game.alive() and _now() < end:
             if last is not before:
                 self.discard(last)
             last = self.snapshot()
@@ -147,11 +171,11 @@ class Runner:
         return last
 
     def navigate(self):
-        deadline = time.monotonic() + self.recipe.get('navigation_timeout_s', 900)
+        deadline = _now() + self.recipe.get('navigation_timeout_s', 900)
         current = self.snapshot()
         unhandled, previous_text = 0, None
         camera_failures = 0
-        while self.game.alive() and time.monotonic() < deadline:
+        while self.game.alive() and _now() < deadline:
             completed = {m['name'] for m in self.milestones}
             required = set(self.driving.REQUIRED_MILESTONES.get(self.recipe['game'], {}))
             if current['state'] and required <= completed:
@@ -239,10 +263,10 @@ class Runner:
             start = self.navigate()
             self.named(start, '01-gameplay-start')
             self.proof['play_started'] = start['at']
-            deadline = time.monotonic() + self.recipe.get('play_timeout_s', 480)
+            deadline = _now() + self.recipe.get('play_timeout_s', 480)
             last = start
             cycles = 0
-            while last['at'] - start['at'] < 125 and time.monotonic() < deadline:
+            while last['at'] - start['at'] < 125 and _now() < deadline:
                 movement = self.recipe['controls'].get('movement-alternate',self.recipe['controls']['movement']) if cycles % 2 else self.recipe['controls']['movement']
                 last = self.trial('movement', movement)
                 for direction in ('camera-left', 'camera-right'):
