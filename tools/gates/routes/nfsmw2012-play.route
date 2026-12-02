@@ -2,6 +2,7 @@
   "format": "gameplay-route-v1",
   "game": "nfsmw2012",
   "status": "unproven",
+  "camera_timeout_s": 4,
   "navigation_timeout_s": 900,
   "play_timeout_s": 480,
   "navigation": [
@@ -30,8 +31,8 @@
   ],
   "controls": {
     "movement": "trigger r 1 1800",
-    "camera-left": "stick r -0.6 0",
-    "camera-right": "stick r 0.6 0",
+    "camera-left": ["trigger r 1 2500", "stick l -1 0 1500"],
+    "camera-right": ["trigger r 1 2500", "stick l 1 0 1500"],
     "action": "press a 600",
     "movement-alternate": "trigger l 1 1800"
   }

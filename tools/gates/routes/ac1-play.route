@@ -2,8 +2,13 @@
   "format": "gameplay-route-v1",
   "game": "ac1",
   "status": "unproven",
+  "camera_timeout_s": 4,
+  "state_retries": 400,
+  "camera_probe_pairs": 20,
+  "camera_independent": true,
+  "unblock": {"text": "waiting.{0,6}input|r input", "command": "press a 300"},
   "navigation_timeout_s": 900,
-  "play_timeout_s": 480,
+  "play_timeout_s": 900,
   "navigation": [
     {
       "text": "press.*start",
@@ -20,8 +25,8 @@
   ],
   "controls": {
     "movement": "stick l 0 -1 1200",
-    "camera-left": "stick r -0.45 0 600",
-    "camera-right": "stick r 0.45 0 600",
+    "camera-left": ["stick r -0.6 0", "stick l -1 0"],
+    "camera-right": ["stick r 0.6 0", "stick l 1 0"],
     "action": "press y 500",
     "movement-alternate": "stick l 0 1 800"
   }
