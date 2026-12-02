@@ -785,7 +785,8 @@ def g_save(a, G):
         recipe = _condition.load(a.route_file)
         # a save point only needs live in-control gameplay (HUD state + camera answers), not the one-off story cards (fallout3: the
         # 'one year later' card flashes by and was missed, which hung the save run in the nursery for 45 min)
-        _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
+        if a.game != 'me2':
+            _driving.REQUIRED_MILESTONES = {**_driving.REQUIRED_MILESTONES, a.game: {}}
         run = _condition.Runner(G, recipe, a.out, _driving)
         try:
             run.command('timescale %g' % (a.ff or 1))
@@ -810,16 +811,16 @@ def g_save(a, G):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     t = time.monotonic()
     r = 'game died'
-    for attempt in range(8):
+    for attempt in range(3):
         if not G.alive():
             r = 'game died'
             break
         r = G.ctl(f'savepoint file {dest}.tmp', 120)
         if 'try again' not in r:
             break
-        time.sleep(0.35 + 0.13 * attempt)
+        time.sleep(0.4 + 0.2 * attempt)
     took = time.monotonic() - t
-    png, st = G.shot('save') if G.alive() else (None, None)
+    png, st = G.shot('save') if (G.alive() and r.startswith('ok')) else (None, None)
     alive = G.alive()
     G.stop()
     ok = alive and r.startswith('ok') and os.path.exists(dest + '.tmp')
