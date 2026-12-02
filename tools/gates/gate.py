@@ -718,17 +718,29 @@ def g_open(a, G):
 
 
 def g_speedrun(a, G):
-    """One speed run of a non-BO2 game: drive route, then OUT/run/perf.tsv from the game's frame csv so abverdict can read it."""
-    route = a.route_file
-    if _condition.load(route):
+    """One speed run of a non-BO2 game, from a route or a fixed save point."""
+    route = None if a.savepoint else a.route_file
+    if route and _condition.load(route):
         G.stop()
         return out_line('FAIL', 'speedrun', a.game, 'use a proven recorded.route for timed speed replay', a.out, a.out)
-    length = route_len(route)
     if not G.wait_ready(a.ready_timeout):
         return fail_start(a, G, 'control channel never answered')
-    end = time.monotonic() + length + 20
-    while time.monotonic() < end and G.alive():
-        time.sleep(2)
+    try:
+        write_code_manifest(a.app, a.out)
+    except (OSError, ValueError) as e:
+        G.stop()
+        return out_line('FAIL', 'speedrun', a.game, f'cannot write code.json: {e}', a.out, a.out)
+    if a.savepoint:
+        # The SDK arms the bench on presented-frame count. The app is frame locked
+        # by the outer speed gate, making both save restore and bench window repeatable.
+        end = time.monotonic() + max(180, (a.arm_frame + a.bench_frames) / 20 + 90)
+        while time.monotonic() < end and G.alive() and '[bench] done' not in G.log_text():
+            time.sleep(0.5)
+    else:
+        length = route_len(route)
+        end = time.monotonic() + length + 20
+        while time.monotonic() < end and G.alive():
+            time.sleep(2)
     alive = G.alive()
     G.ctl('flush 3000', 10)
     G.stop()
@@ -752,8 +764,124 @@ def g_speedrun(a, G):
     return out_line('PASS' if ok else 'FAIL', 'speedrun', a.game, f'alive {alive} frames {n} csv {csv}', a.out, a.out)
 
 
+def code_manifest(app):
+    """Fingerprint every executable payload in the app's MacOS directory.
+
+    abverdict consumes {binary: [size, md5]} and refuses same-code comparisons.
+    Hashing the full executable files is conservative: identical code is always
+    caught, even when the bundle has no dSYM or symbols.
+    """
+    root = os.path.join(app, 'Contents', 'MacOS')
+    result = {}
+    for base, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            if not os.path.isfile(path):
+                continue
+            digest = hashlib.md5()
+            size = 0
+            with open(path, 'rb') as f:
+                for block in iter(lambda: f.read(1024 * 1024), b''):
+                    size += len(block)
+                    digest.update(block)
+            rel = os.path.relpath(path, root)
+            result[rel] = [size, digest.hexdigest()]
+    if not result:
+        raise ValueError(f'no executable payloads in {root}')
+    return result
+
+
+def write_code_manifest(app, out):
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'code.json'), 'w') as f:
+        json.dump(code_manifest(app), f, sort_keys=True, indent=2)
+        f.write('\n')
+
+
+BENCH_SAVEPOINT = {
+    'fallout3': 'play', 'ac1': 'verify', 'me2': 'play',
+    'nfshp': 'bench', 'nfsmw2012': 'bench', 'halo3': 'play',
+}
+
+
+def build_key(app):
+    """Stable app-build key for per-build save points; fresh saves cannot cross binary builds."""
+    h = hashlib.sha1()
+    paths = glob.glob(os.path.join(app, 'Contents', 'MacOS', '*')) + glob.glob(os.path.join(app, 'Contents', 'Frameworks', '*.dylib'))
+    for path in sorted(paths):
+        if os.path.isfile(path):
+            h.update(os.path.basename(path).encode())
+            with open(path, 'rb') as f:
+                for block in iter(lambda: f.read(1 << 22), b''):
+                    h.update(block)
+    return h.hexdigest()[:12]
+
+
+def bench_savepoint(a):
+    """Create or reuse this build's save point from the library recipe."""
+    import fcntl
+    lib = savepoint_path(a.game, a.savepoint)
+    meta = os.path.splitext(lib)[0] + '.json'
+    if not os.path.isfile(meta) and a.game in ('nfshp', 'nfsmw2012'):
+        # These games had no library save yet; retain a recipe in the normal
+        # savepoint store and let this build make the actual versioned save.
+        recipe = dict(made=time.strftime('%Y-%m-%d %H:%M'), at=GAMES[a.game]['scene_s'], ff=1,
+                      route=GAMES[a.game]['drive'] + '.route', remake=f'gate.py save {a.game} --scene bench --app APP')
+        os.makedirs(os.path.dirname(meta), exist_ok=True)
+        with open(meta, 'w') as f:
+            json.dump(recipe, f, indent=2)
+    if not os.path.isfile(meta):
+        return None, f'no save point recipe {meta}'
+    recipe = json.load(open(meta))
+    dest = os.path.join(SAVEPOINTS, a.game, 'bench', f'{os.path.basename(os.path.splitext(lib)[0])}-{build_key(a.app)}.sp')
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not os.path.isfile(dest):
+            b = argparse.Namespace(**vars(a))
+            b.gate, b.scene, b.savepoint, b.env = 'save', dest, None, []
+            b.route, b.at, b.ff = recipe.get('route') or None, recipe.get('at'), recipe.get('ff') or 0
+            b.out = os.path.join(a.out, 'make-save')
+            run_inner(b)
+            if not os.path.isfile(dest):
+                txt = os.path.join(b.out, 'gate.txt')
+                return None, 'could not make this build save: ' + (open(txt).read().strip() if os.path.exists(txt) else 'no gate result')
+    return dest, None
+
+
+def g_bench(a, G):
+    """Wait for a save-point-armed SDK bench, then preserve its measurements for runq and abverdict."""
+    end = time.monotonic() + max(a.secs, (a.frames + a.settle) / 10 + 120)
+    started = time.monotonic() + 120
+    while time.monotonic() < end and G.alive() and '[bench] done' not in G.log_text():
+        if a.savepoint and time.monotonic() > started and '[bench] window start' not in G.log_text():
+            G.stop()
+            return out_line('FAIL', 'bench', a.game, 'no bench window 120 s after savepoint load', a.out, a.out)
+        time.sleep(1)
+    text = G.log_text()
+    done, alive = '[bench] done' in text, G.alive()
+    G.stop()
+    lines = [line for line in text.splitlines() if '[bench]' in line]
+    os.makedirs(os.path.join(a.out, 'run'), exist_ok=True)
+    for d in (os.path.join(a.out, 'run'), a.out):
+        with open(os.path.join(d, 'game.log'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+    write_code_manifest(a.app, a.out)
+    n = sum('[bench] json' in line for line in lines)
+    if n and os.environ.get('RUNQ_JOB') and os.path.realpath(a.out) != os.path.realpath(os.environ.get('RUNQ_OUT', a.out)):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        spec = importlib.util.spec_from_loader('runq_mod', SourceFileLoader('runq_mod', RUNQ))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rb = mod.read_bench(os.path.join(a.out, 'run'))
+        with open(os.path.join(a.out, 'result.json'), 'w') as f:
+            json.dump(dict(status='done', solo=True, bench=rb), f)
+    return out_line('PASS' if done and n else 'FAIL', 'bench', a.game, f'rounds {n} done {done} alive-at-end {alive}', a.out, a.out)
+
+
 def savepoint_path(game, name):
-    return name if os.path.isfile(name) else os.path.join(SAVEPOINTS, game, name + '.sp')
+    return os.path.abspath(name) if os.path.isfile(name) or name.endswith('.sp') else os.path.join(SAVEPOINTS, game, name + '.sp')
 
 
 def savepoint_check(a, G):
@@ -839,7 +967,7 @@ def fail_start(a, G, why):
     return out_line('FAIL', a.gate, a.game, f'{why} (exit {died}) log tail: {tail}', a.out, a.out)
 
 
-INNER = dict(loads=g_loads, boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile)
+INNER = dict(loads=g_loads, boot=g_boot, shot=g_shot, drive=g_drive, guide=g_guide, open=g_open, speedrun=g_speedrun, save=g_save, savefile=g_savefile, bench=g_bench)
 
 
 def run_inner(a):
@@ -847,6 +975,11 @@ def run_inner(a):
     os.makedirs(a.out, exist_ok=True)
     a.route_file = None
     env = dict(kv.split('=', 1) for kv in a.env)
+    if a.gate == 'bench' and a.savepoint and not a.savepoint.endswith('.sp'):
+        sp, why = bench_savepoint(a)
+        if not sp:
+            return out_line('FAIL', 'bench', a.game, why, a.out, a.out)
+        a.savepoint = sp
     if a.savepoint:   # the game starts at the saved moment: no route, no fast-forward
         a.savepoint = savepoint_path(a.game, a.savepoint)
         if not os.path.isfile(a.savepoint):
@@ -867,7 +1000,12 @@ def run_inner(a):
             # racing games: hold the throttle so the drive proof sees movement (the saved route's inputs count from boot)
             open(pads, 'w').write(''.join(players) + (GAMES[a.game].get('load_pads', '') + '\n' if GAMES[a.game].get('load_pads') else ''))
             env.setdefault('REX_HID_VIRTUAL_PAD_SCRIPT', pads)
-    need_route = a.gate in ('loads', 'shot', 'drive', 'speedrun', 'save', 'savefile') and not a.savepoint
+        if a.gate == 'bench':
+            env.setdefault('REX_CLOCK_FRAME_LOCK_HZ', '30')
+            env.setdefault('REX_BENCH_FRAMES', str(a.frames))
+            env.setdefault('REX_BENCH_WARMUP_FRAMES', str(a.settle))
+            env.setdefault('REX_BENCH_ARM_FRAME', str(a.arm_frame))
+    need_route = a.gate in ('loads', 'shot', 'drive', 'speedrun', 'save', 'savefile', 'bench') and not a.savepoint
     if a.gate == 'savefile' and a.game not in _saves.PATTERNS:
         return out_line('FAIL', 'savefile', a.game, 'no verified early title-save path for this game yet', a.out, a.out)
     # a save point of a condition-route game (ac1, fallout3...) still runs the route's play phase: a static saved moment
@@ -881,7 +1019,7 @@ def run_inner(a):
         t = a.at or GAMES[a.game]['settle_s']
         a.route_file = os.path.join(a.out, 'guide.route')
         open(a.route_file, 'w').write(f'players = 1\npad1 = {t}-{t + 0.4}:guide, {t + 3}-{t + 3.4}:rb, {t + 6}-{t + 6.4}:lb, {t + 9}-{t + 9.4}:guide\n')
-    seed = a.gate in ('loads', 'shot', 'drive', 'guide', 'speedrun', 'save', 'savefile') and not a.no_seed
+    seed = a.gate in ('loads', 'shot', 'drive', 'guide', 'speedrun', 'save', 'savefile', 'bench') and not a.no_seed
     try:
         G = Game(a.app, a.out, a.game, route=a.route_file, ff=a.ff,
                  seed=seed, via_open=(a.gate == 'open'), env=env)
@@ -1118,6 +1256,9 @@ def g_speed_bench(a):
             if not m:
                 return out_line('FAIL', 'speed', 'bo2', f'submit failed: {(r.stdout + r.stderr)[-200:]}', base)
             jobs.append(m.group(1))
+        if a.queue_only:
+            print('queued ' + ' '.join(jobs) + ' :: ' + ' '.join(outs['A'] + outs['B']), flush=True)
+            continue
         sh([RUNQ, 'wait'] + jobs)
         if n < 2:
             continue
@@ -1135,39 +1276,49 @@ SPEED_SIGMA = {'nfsmw': 0.02}   # 2 valid same-build runs 58.52/58.19 (0.56% apa
 
 
 def g_speed_bench_other(a):
-    """Non-bo2 games: the drive route runs live (class bench, solo) and the SDK bench window is armed by cvar at a presented
-    frame (--arm-frame, after the route reaches gameplay; --bench-frames long). Every app carries the bench; draws come from the
-    Metal draw path, so abverdict --bench judges CPU work per 1000 draws (cancels scene content). Not frame-locked: the route is
-    wall-timed, so content differs a little between runs; use --pairs 3+ (runs per side)."""
+    """Non-BO2 bench from a build-specific save made from the game's library recipe."""
     abv = os.path.join(SPOOL, 'bin', 'abverdict.py')
     base = a.out or default_out(a.game, 'speed-bench')
     for app in (a.a, a.b):
         if sh(['grep', '-rlaqF', '[bench] done', os.path.join(app, 'Contents', 'MacOS')]).returncode:
             return out_line('FAIL', 'speed', a.game, f'{app} has no SDK bench (built before bench_arm_frame); use the fps-pair gate', base, base)
-    envs = [f'REX_BENCH_FRAMES={a.bench_frames}', f'REX_BENCH_ARM_FRAME={a.arm_frame}']
+    savepoint = a.savepoint or BENCH_SAVEPOINT.get(a.game)
+    if not savepoint:
+        return out_line('FAIL', 'speed', a.game, 'no bench save-point recipe is configured', base, base)
+    envs = [f'REX_BENCH_FRAMES={a.bench_frames}', f'REX_BENCH_WARMUP_FRAMES={a.settle_frames}',
+            f'REX_BENCH_ARM_FRAME={a.arm_frame}', 'REX_CLOCK_FRAME_LOCK_HZ=30']
     outs = {'A': [], 'B': []}
     for n in range(1, a.pairs + 1):
         jobs = []
         for side, app in (('A', a.a), ('B', a.b)) if n % 2 else (('B', a.b), ('A', a.a)):
             out = os.path.join(base, f'{side}{n}')
             outs[side].append(out)
-            b = argparse.Namespace(**vars(a)); b.gate, b.out, b.env = 'speedrun', out, list(a.env) + envs
             cmd = [RUNQ, 'submit', '--class', 'bench', '--solo', '--timing', '--app', app, '--name', f'gate-bench-{a.game}-{side}{n}', '--out', out, '--timeout', '1800']
             for e in envs:   # job env too: runq refuses a bench class job without bench settings and checks the app has them
                 cmd += ['--env', e]
-            r = sh(cmd + ['--'] + inner_args(b, out))
+            args = ['python3', '-I', os.path.abspath(__file__), '--inner', 'bench', a.game,
+                    '--out', '{OUT}', '--app', '{APP}', '--savepoint', savepoint,
+                    '--frames', str(a.bench_frames), '--settle', str(a.settle_frames), '--arm-frame', str(a.arm_frame)]
+            for e in a.env + envs:
+                args += ['--env', e]
+            r = sh(cmd + ['--'] + args)
             m = re.search(r'job (\S+)', r.stdout)
             if not m:
                 return out_line('FAIL', 'speed', a.game, f'submit failed: {(r.stdout + r.stderr)[-200:]}', base)
             jobs.append(m.group(1))
+        if a.queue_only:
+            print('queued ' + ' '.join(jobs) + ' :: ' + ' '.join(outs['A'] + outs['B']), flush=True)
+            continue
         sh([RUNQ, 'wait'] + jobs)
         if n < 2:
             continue
-        v = sh(['python3', abv, '--bench', '--a'] + outs['A'] + ['--b'] + outs['B'])
+        v = sh(['python3', abv, '--bench', '--a'] + outs['A'] + ['--b'] + outs['B'] + (['--code-ok'] if a.code_ok else []))
         print(v.stdout.strip())
         if v.returncode == 0:
             words = re.findall(r'-> (FASTER|SLOWER|SAME)', v.stdout)
             return out_line('FAIL' if 'SLOWER' in words else 'PASS', 'speed', a.game, f'bench {"/".join(words)} after {n} runs per side: ' + ' | '.join(l for l in v.stdout.splitlines() if '->' in l), base, base)
+    if a.queue_only:
+        return out_line('PASS', 'speed', a.game, f'queued {2 * a.pairs} frame-locked save-point samples; results in {base}', base, base)
     return out_line('FAIL', 'speed', a.game, f'no bench verdict after {a.pairs} runs per side (MORE = same within noise)', base, base)
 
 
@@ -1359,7 +1510,7 @@ def gears_reload_navigation(base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'loads', 'open', 'set', 'speed', 'install', 'speedrun', 'replay', 'save', 'savefile', 'selftest'])
+    p.add_argument('gate', choices=['boot', 'shot', 'drive', 'guide', 'all', 'loads', 'open', 'set', 'speed', 'install', 'speedrun', 'bench', 'replay', 'save', 'savefile', 'selftest'])
     p.add_argument('game', nargs='*')
     p.add_argument('--app', help='app to test (default: the installed one); for install: the NEW app')
     p.add_argument('--out')
@@ -1383,7 +1534,7 @@ def main():
     p.add_argument('--rewind', action='store_true', help='loads: loads 2..N rewind an in-memory save point (see --save-at)')
     p.add_argument('--save-at', dest='save_at', help='loads --rewind: take the save when this log line appears (default: after load 1)')
     p.add_argument('--reload', help="loads: control command for loads 2..N (e.g. 'cmd map_restart')")   # all: the boot,guide,drive result dirs
-    p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed: SDK bench (CPU work per 1000 draws, GPU ms) instead of fps pairs; bo2 uses its bench route, other games arm by cvar'), p.add_argument('--no-control-cache', action='store_true'), p.add_argument('--bench-frames', type=int, default=1500, help='speed --bench non-bo2: window length in presented frames'), p.add_argument('--arm-frame', type=int, default=3000, help='speed --bench non-bo2: presented frame where the window starts (after the route reaches gameplay)')
+    p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed: SDK bench (CPU work per 1000 draws, GPU ms) instead of fps pairs; non-bo2 starts from a per-build save point'), p.add_argument('--code-ok', action='store_true', help='speed --bench: allow same-code A/B to measure run-to-run noise'), p.add_argument('--queue-only', action='store_true', help='speed --bench: enqueue all samples and return runq IDs without waiting'), p.add_argument('--no-control-cache', action='store_true'), p.add_argument('--bench-frames', type=int, default=1500, help='speed --bench non-bo2: window length in presented frames'), p.add_argument('--settle-frames', type=int, default=300, help='speed --bench: frames after the save-point load before measuring'), p.add_argument('--frames', type=int, default=1200, help='bench: measured frames'), p.add_argument('--settle', type=int, default=300, help='bench: frames to settle after restore'), p.add_argument('--arm-frame', type=int, default=3000, help='speed --bench fallback frame arm for apps without load-triggered bench arming')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
     p.add_argument('--allow-loss', action='append', default=[], dest='allow_loss', help='install: loss ids (from the diff) that are intended, comma-separated or repeated'), p.add_argument('--dest'), p.add_argument('--restore-dir', dest='restore_dir'), p.add_argument('--dry-run', action='store_true')
     p.add_argument('--waive-gate', action='append', default=[], dest='waive_gate', help='install: manifest gate to skip (broken detector, evidence viewed by hand; manager approval)')

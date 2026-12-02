@@ -101,6 +101,42 @@ class HeadlessMarker(unittest.TestCase):
                 self.assertEqual(gate.has_headless(d), want)
 
 
+class CodeManifest(unittest.TestCase):
+    def test_identical_app_payloads_have_equal_manifests(self):
+        import tempfile, json
+        with tempfile.TemporaryDirectory() as d:
+            apps = [os.path.join(d, n + '.app') for n in ('a', 'b')]
+            for app in apps:
+                root = os.path.join(app, 'Contents', 'MacOS')
+                os.makedirs(root)
+                with open(os.path.join(root, 'game'), 'wb') as f:
+                    f.write(b'fake executable payload')
+            self.assertEqual(gate.code_manifest(apps[0]), gate.code_manifest(apps[1]))
+            out = os.path.join(d, 'out')
+            gate.write_code_manifest(apps[0], out)
+            with open(os.path.join(out, 'code.json')) as f:
+                self.assertEqual(json.load(f), gate.code_manifest(apps[0]))
+
+    def test_changed_payload_changes_manifest(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, 'game.app', 'Contents', 'MacOS')
+            os.makedirs(root)
+            path = os.path.join(root, 'game')
+            with open(path, 'wb') as f:
+                f.write(b'first build')
+            before = gate.code_manifest(os.path.join(d, 'game.app'))
+            with open(path, 'wb') as f:
+                f.write(b'different build')
+            self.assertNotEqual(before, gate.code_manifest(os.path.join(d, 'game.app')))
+
+    def test_absolute_unwritten_savepoint_path_stays_absolute(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, 'fresh.sp')
+            self.assertEqual(gate.savepoint_path('fallout3', target), target)
+
+
 class GameTable(unittest.TestCase):
     def test_every_gate_game_has_a_gameplay_rule(self):
         self.assertEqual(sorted(set(gate.GAMES) - set(driving.GAMES)), [], 'drive would fail closed for these: add a rule')
