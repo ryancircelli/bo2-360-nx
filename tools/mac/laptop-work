@@ -19,8 +19,12 @@ def run(argv):
 
 def submit(args):
     cmd = [str(RUNQ), "submit", "--where", "laptop", "--timeout", str(args.timeout),
-           "--name", "laptop-" + args.task, "--input", str(WORKER), "--", "python3",
-           "{IN}/moves_replay_worker.py", args.task, *args.task_args]
+           "--name", "laptop-" + args.task, "--input", str(WORKER)]
+    if args.shader_input:
+        cmd += ["--input", str(args.shader_input)]
+    cmd += ["--", "python3", "{IN}/moves_replay_worker.py", args.task, *args.task_args]
+    if args.shader_input:
+        cmd += ["--shader-dir", "{IN}/" + args.shader_input.name]
     return run(cmd).returncode
 
 
@@ -63,6 +67,7 @@ def main():
     p = sub.add_parser("submit", help="queue replay, shader, or ctest work on the laptop")
     p.add_argument("task", choices=("replay", "shaders", "ctest"))
     p.add_argument("--timeout", type=int, default=900, help="runq timeout in seconds (maximum 900)")
+    p.add_argument("--shader-input", type=pathlib.Path, help="directory of cached *.bin shaders to sweep")
     p.add_argument("task_args", nargs=argparse.REMAINDER)
     p.set_defaults(func=submit)
     p = sub.add_parser("fetch", help="wait for a laptop job and print its result")

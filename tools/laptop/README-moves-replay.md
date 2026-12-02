@@ -6,10 +6,11 @@
 tools/mac/laptop-work submit replay
 tools/mac/laptop-work fetch JOB_ID
 tools/mac/laptop-work submit shaders
+tools/mac/laptop-work submit --shader-input /path/to/shaders shaders
 tools/mac/laptop-work submit ctest
 ```
 
-`replay` compares CPU refxenos draw target hashes to the laptop's saved goldens. A nonzero refxenos exit is retained as diagnostic evidence; matching draw hashes determine the comparison result because known unsupported formats can make the summary status nonzero on both platforms. `shaders` dumps shader binaries from the saved traces and translates them with `rexgpu-shadersweep`. `ctest` runs the prepared SDK build with two workers.
+`replay` compares CPU refxenos draw target hashes to the laptop's saved goldens. A nonzero refxenos exit is retained as diagnostic evidence; matching draw hashes determine the comparison result because known unsupported formats can make the summary status nonzero on both platforms. Pass `--trace STEM` to bound a replay job to selected saved traces. `shaders` translates the cached shader binary set from the latest laptop CI run with `rexgpu-shadersweep` (431 shaders in the current cache); if that cache is missing, run `laptop-check` first or pass `--shader-input DIR`. `ctest` runs the prepared SDK build with two workers.
 
 Install the laptop's nightly PPC canary once from the Mac:
 

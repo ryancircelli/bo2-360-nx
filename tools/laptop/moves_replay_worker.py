@@ -28,6 +28,9 @@ def run_task(name: str, argv: list[str], timeout: int = 840) -> dict:
 def replay(args) -> int:
     ref = pathlib.Path(args.refxenos or CI / "ref-build/refxenos")
     traces = sorted(pathlib.Path(args.traces or CI / "traces").glob("*.xtr"))
+    if args.trace:
+        wanted = set(args.trace)
+        traces = [x for x in traces if x.stem in wanted]
     goldens = pathlib.Path(args.goldens or CI / "goldens")
     if not ref.is_file() or not traces:
         raise RuntimeError(f"missing refxenos ({ref}) or traces")
@@ -62,22 +65,13 @@ def replay(args) -> int:
 
 def shaders(args) -> int:
     t0 = time.monotonic()
-    ref = pathlib.Path(args.refxenos or CI / "ref-build/refxenos")
-    traces = sorted(pathlib.Path(args.traces or CI / "traces").glob("*.xtr"))
     binary = pathlib.Path(args.shadersweep or CI / "repo/sdk/out/linux-amd64/rexgpu-shadersweep")
-    dump = RESULT / "shader-inputs"
-    dump.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
-    for trace in traces:
-        dest = dump / trace.stem
-        with (RESULT / f"shader-dump-{trace.stem}.log").open("w") as log:
-            subprocess.run([str(ref), "replay", str(trace), "-o", str(dest), "--rop", "edram", "--frame", "0", "--dump-shaders"],
-                           stdout=log, stderr=subprocess.STDOUT, timeout=840, check=True)
-    bins = sorted(dump.glob("*/*.bin"))
+    cached = pathlib.Path(args.shader_dir) if args.shader_dir else CI / "results/latest/shaders"
+    bins = sorted(cached.rglob("*.bin")) if cached.is_dir() else []
     if not binary.is_file() or not bins:
-        raise RuntimeError(f"missing shadersweep ({binary}) or dumped shaders")
+        raise RuntimeError(f"missing shadersweep ({binary}) or cached shader inputs ({cached}); run laptop-check first or pass --shader-dir")
     proc = run_task("shaders", [str(binary), *map(str, bins)])
-    result = {**proc, "elapsed_seconds": round(time.monotonic() - t0, 3), "shader_count": len(bins)}
+    result = {**proc, "elapsed_seconds": round(time.monotonic() - t0, 3), "shader_count": len(bins), "source": "cached"}
     (RESULT / "shaders-result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     return proc["exit_code"]
@@ -133,9 +127,14 @@ def main() -> int:
     sub = parser.add_subparsers(dest="task", required=True)
     for task in ("replay", "shaders"):
         p = sub.add_parser(task)
-        p.add_argument("--refxenos")
-        p.add_argument("--traces")
-        if task == "shaders": p.add_argument("--shadersweep")
+        if task == "replay":
+            p.add_argument("--refxenos")
+            p.add_argument("--traces")
+            p.add_argument("--goldens")
+            p.add_argument("--trace", action="append", help="trace stem to check; repeatable")
+        if task == "shaders":
+            p.add_argument("--shadersweep")
+            p.add_argument("--shader-dir")
     p = sub.add_parser("ctest"); p.add_argument("--build"); p.add_argument("ctest_arg", nargs=argparse.REMAINDER)
     p = sub.add_parser("canary-report"); p.add_argument("--canary-dir")
     args = parser.parse_args()
