@@ -40,6 +40,8 @@ def play_state(game, words, log):
     text = ' '.join(w['text'] for w in words)
     if FRONTEND.search(text) or MENU.search(text):
         return False
+    if game == 'bo1':
+        return bo1_ammo_hud(words)
     if game == 'nfsmw2012':
         unit = any(re.fullmatch(r'MPH[I1|]?', w['text'].translate(str.maketrans('МРН','MPH')), re.I)
                    and w['x'] > .85 and w['y'] > .8 for w in words)
@@ -166,6 +168,12 @@ def hud_speed(words):
     return None
 
 
+def bo1_ammo_hud(words):
+    """BO1's lower-right ammo counter is present during a Zombies match."""
+    return any(re.fullmatch(r'\d{1,3}\s*/\s*\d{1,3}', w['text'])
+               and w['x'] > .65 and w['y'] > .7 for w in words)
+
+
 def forza_speed(words):
     """FH1's large three-digit speed, including leading zeroes, in the driving HUD."""
     if MENU.search(' '.join(w['text'] for w in words)):
@@ -251,15 +259,13 @@ def verify(game, out, log):
     # a BO2 save point is only made in a match (gate save waits for it), so a load counts as in a match
     in_match = game == 'bo2' and ('[savepoint] restored' in log or any("the game's client is in a match" in line
                   and not re.search(r"waiting|timed out|wait_log", line, re.I) for line in log.splitlines()))
-    bo1_loaded = bool(re.search(r'\[zone\] open .*zombie_theater\.ff', log, re.I))
     for path in paths:
         sample = {'path': path, 'speed': None, 'hud_present': False, 'race_progress': None}
         sample['valid_scene'] = False
         try:
             sample['words'] = recognize(path)
             sample['valid_scene'] = not bool(MENU.search(' '.join(w['text'] for w in sample['words'])))
-            sample['bo1_hud'] = any(re.fullmatch(r'\d{1,3}\s*/\s*\d{1,3}', w['text'])
-                                     and w['x'] > .65 and w['y'] > .7 for w in sample['words'])
+            sample['bo1_hud'] = bo1_ammo_hud(sample['words'])
             sample['speed'] = hud_speed(sample['words'])
             sample['hud_present'] = hud_present(sample['words'])
             if game == 'fh1':
@@ -296,7 +302,10 @@ def verify(game, out, log):
         state = (in_match and a['valid_scene'] and b['valid_scene']) if shooter else a['hud_present'] and b['hud_present']
         state = bool(state) and (a['valid_scene'] and b['valid_scene'] if game in LOG_MARKER else True)
         if game == 'bo1':
-            state = (bo1_loaded and a['valid_scene'] and b['valid_scene']
+            # BO1 builds do not consistently emit a zone-open line. The Zombies
+            # ammo counter is visible only in the loaded match HUD; require it in
+            # both OCR samples and corroborate it with a changing, non-menu scene.
+            state = (a['valid_scene'] and b['valid_scene']
                      and a.get('bo1_hud', False) and b.get('bo1_hud', False))
         if game == 'nfshp' and a['race_progress'] and b['race_progress']:
             state = (a['race_progress']['miles'] - b['race_progress']['miles'] >= .05

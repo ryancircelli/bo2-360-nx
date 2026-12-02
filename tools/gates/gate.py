@@ -164,7 +164,11 @@ def route_env(route):
             continue
         if k.startswith(('BO2ZM_', 'AUDIO_', 'REX_')):
             env['REX_' + k[4:] if k.startswith('REX_') else 'REX_' + k] = v
-    env['REX_HID_VIRTUAL_PAD_SCRIPT'] = os.path.abspath(route)
+    script = os.path.abspath(route)
+    # v0.11 selects the scripted input driver and reads its route from hid.script.file.
+    # Keep the legacy variable for older builds; v0.11 logs it as an unknown setting.
+    env.update(REX_HID_VIRTUAL_PAD_SCRIPT=script, REX_HID_DRIVERS='sdl3,script',
+               REX_HID_SCRIPT_FILE=script)
     return env
 
 
@@ -238,6 +242,9 @@ class Game:
         if seed and src and os.path.isdir(src) and not os.path.exists(self.support):
             subprocess.run(['cp', '-cR', src, self.support], check=True)   # APFS clone of the owner profile; the owner's copy is never written
         os.makedirs(self.support, exist_ok=True)
+        repo_seed = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seeds', game)
+        if seed and os.path.isdir(repo_seed):   # post-first-run profile (setup/graphic-content answered); the owner seed uses another user id so it never applied
+            subprocess.run(['cp', '-cR', repo_seed + '/.', self.support], check=True)
         self.initial_saves = _saves.inventory(self.support, game)
         e = dict(os.environ)
         e.update({
@@ -478,12 +485,19 @@ def g_drive(a, G):
             died = G.exit_code()
             break
         now = time.monotonic()
-        if burst_until is None and ((a.game == 'nfsmw' and 'INGAMEB.LZC' in G.log_text())
-                                   or (a.game == 'bo1' and 'zombie_theater.ff' in G.log_text())):
+        if burst_until is None and a.game == 'nfsmw' and 'INGAMEB.LZC' in G.log_text():
             burst_until, nxt = now + 60, now
         if now >= nxt:
-            G.shot(f'drive{n:02d}')
-            n, nxt = n + 1, now + (2 if burst_until and now < burst_until else 60)
+            png, _ = G.shot(f'drive{n:02d}')
+            n += 1
+            if a.game == 'bo1' and png and not (burst_until and now < burst_until):
+                try:
+                    ppm = os.path.splitext(png)[0] + '.ppm'
+                    if _driving.bo1_ammo_hud(_driving.recognize(ppm)):
+                        burst_until = now + 60
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass
+            nxt = now + (2 if burst_until and now < burst_until else 60)
         time.sleep(1)
     alive = G.alive()
     if alive:

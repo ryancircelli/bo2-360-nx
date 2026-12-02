@@ -80,13 +80,19 @@ class GameplayProof(unittest.TestCase):
         self.assertFalse(self.exercise(speed('059'), game='fh1', moving=False))
         self.assertIsNone(driving.forza_speed([{'text': '059', 'x': .1, 'y': .2, 'w': .06, 'h': .04}]))
 
-    def test_bo1_requires_zombies_zone_and_ammo_hud(self):
+    def test_bo1_requires_ammo_hud_and_moving_match_scene(self):
         words = [{'text': '8/32', 'x': .78, 'y': .85}]
         log = r'[zone] open D:\zombie_theater.ff'
+        self.assertTrue(self.exercise(words, game='bo1'))
         self.assertTrue(self.exercise(words, game='bo1', log=log))
-        self.assertFalse(self.exercise(words, game='bo1'))
         self.assertFalse(self.exercise([], game='bo1', log=log))
-        self.assertFalse(self.exercise(words, moving=False, game='bo1', log=log))
+        self.assertFalse(self.exercise(words, moving=False, game='bo1'))
+
+    def test_bo1_play_state_is_the_zombies_ammo_hud(self):
+        ammo = [{'text': '8/32', 'x': .78, 'y': .85}]
+        self.assertTrue(driving.play_state('bo1', ammo, ''))
+        self.assertFalse(driving.play_state('bo1', ammo + [{'text': 'Press START', 'x': .5, 'y': .7}], ''))
+        self.assertFalse(driving.play_state('bo1', [{'text': '8/32', 'x': .3, 'y': .4}], ''))
 
     def test_shooter_menu_after_match_cannot_pass(self):
         self.assertFalse(self.exercise([{'text': 'Resume Game', 'x': .3, 'y': .3}],
