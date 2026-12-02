@@ -98,13 +98,15 @@ std::vector<uint8_t> ParseHexBytes(const std::string& hex) {
     size_t end = i;
     while (end < hex.size() && std::isxdigit(static_cast<unsigned char>(hex[end])))
       ++end;
-    if (end == i || end - i > 2)
+    if (end == i || (end - i) % 2 != 0)
       return {};
-    uint8_t val = 0;
-    auto parsed = std::from_chars(hex.data() + i, hex.data() + end, val, 16);
-    if (parsed.ec != std::errc{})
-      return {};
-    result.push_back(val);
+    for (size_t byte = i; byte < end; byte += 2) {
+      uint8_t val = 0;
+      auto parsed = std::from_chars(hex.data() + byte, hex.data() + byte + 2, val, 16);
+      if (parsed.ec != std::errc{})
+        return {};
+      result.push_back(val);
+    }
     i = end;
   }
   return result;
