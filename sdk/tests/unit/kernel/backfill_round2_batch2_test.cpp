@@ -22,6 +22,8 @@ u32 RtlDowncaseUnicodeChar_entry(u32);
 
 extern "C" void __imp__XamProfileEnumerate(PPCContext&, uint8_t*);
 
+using namespace rex;
+
 TEST_CASE("XNet QoS listen accepts offline lobby setup", "[kernel][network]") {
   CHECK(rex::kernel::xam::NetDll_XNetQosListen_entry(1, {}, {}, 0, 0, 0) == X_ERROR_SUCCESS);
 }
