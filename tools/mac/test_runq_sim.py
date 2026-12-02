@@ -307,6 +307,18 @@ class Sim(unittest.TestCase):
         self.run_for(d, 200)
         self.assertEqual([self.state_of(i) for i in ids], ['done'] * 5, self.log[-20:])
 
+    def test_game_cap_admits_by_reserved_game_slots(self):
+        self.write_config({'slots': 5, 'game_cap': 3, 'idle_cap': 3, 'run_cap': 3})
+        two_a = self.submit(secs=60, games=2, owner='same')
+        two_b = self.submit(secs=60, games=2, owner='same')
+        one = self.submit(secs=60, games=1, owner='same')
+        d = self.daemon()
+        d.tick()
+        started = set(d.jobs)
+        self.assertEqual(started, {two_a, one})  # the later 1-game request backfills unused capacity
+        self.assertEqual(q.game_slot_usage(list(d.jobs.values()), []), 3)
+        self.assertIn(two_b, [j['id'] for _, j in q.load_queue()])
+
 
     # (b) midnight pause: "08:00" set at 23:02 must hold until 08:00 next morning, across a restart and a config rewrite
     def test_midnight_pause_holds_overnight(self):

@@ -1,4 +1,4 @@
-import importlib.util, importlib.machinery, sys, unittest
+import importlib.util, importlib.machinery, signal, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 loader = importlib.machinery.SourceFileLoader('runq_meter_t', sys.argv.pop(1) if len(sys.argv) > 1 else 'runq')
@@ -67,6 +67,21 @@ class Meter(unittest.TestCase):
         with patch.object(q.subprocess, 'run', lambda *a, **k: type('R', (), {'stdout': f'  5 1 S 1:00 0:01.00 {cmd}\n'})()):
             q.compiler_processes()
         self.assertEqual(q.PROCESS_SNAPSHOT[0]['exe'], 'bo2zm')
+
+    def test_per_job_game_accounting_and_overflow_stop(self):
+        procs = [P(10, 1, 0, exe='runq-job'), P(11, 10, 0), P(12, 10, 0), P(13, 10, 0),
+                 P(14, 1, 0), P(15, 10, 0)]
+        procs[-1]['state'] = 'Z'
+        self.assertEqual(q.job_game_pids(procs, 10), [11, 12, 13])
+        job = {'job': {'id': 'copies'}, 'proc': type('P', (), {'pid': 10})()}
+        self.assertEqual(q.game_slot_usage([job], procs), 3)
+        self.assertEqual(q.game_overflow_pids([job], procs, 2), [(13, 'copies')])
+        sent = []
+        stopped = q.stop_game_overflow([job], procs, 2, kill=lambda pid, sig: sent.append((pid, sig)))
+        self.assertEqual(stopped, [(13, 'copies')])
+        self.assertEqual(sent, [(13, signal.SIGSTOP)])
+        declared = {'job': {'id': 'declared', 'games': 3}, 'proc': type('P', (), {'pid': 20})()}
+        self.assertEqual(q.game_slot_usage([declared], procs), 3)
 
 
 if __name__ == '__main__':
