@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -41,6 +42,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/audio/audio_system.h>
+#include <rex/audio/xma/decoder.h>
 #include <rex/input/input_system.h>
 #include <rex/runtime.h>
 #include <rex/system/kernel_state.h>
@@ -87,7 +89,7 @@ void VisitInProcessSnapshot(
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr char kMagic[8] = {'R', 'E', 'X', 'S', 'P', '2', 0, 0};
-constexpr uint32_t kVersion = 13;  // 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root
+constexpr uint32_t kVersion = 14;  // 10: fibers, 11: procedure thunks, 12: GPU pages kept apart, 13: content paths relative to the content root, 14: XMA decoder state
 constexpr uint64_t kArenaSize = 0x120000000ull;  // virtual + physical guest views (xmemory.cpp)
 constexpr uint32_t kEnd = 0x21444E45;  // "END!"
 
@@ -761,6 +763,22 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
     auto* audio = dynamic_cast<rex::audio::AudioSystem*>(Runtime::instance()->audio_system());
     bs.Write<uint32_t>(audio ? 1 : 0);
     if (audio) audio->Save(&bs);
+    // XMA decoder host state (registers, context allocation bitmap, each allocated context's decode buffers), as the
+    // in-process rewind keeps it. Without it a fresh process hands the guest's live contexts out again (two voices on
+    // one context, PCM written through the other voice's output pointers) and every voice decodes from mid-packet.
+    auto* xma = audio && !std::getenv("REX_SAVEPOINT_SKIP_XMA") ? audio->xma_decoder() : nullptr;
+    bs.Write<uint32_t>(xma ? 1 : 0);
+    if (xma) {
+      rex::audio::XmaDecoder::SavepointState xs;
+      xma->CaptureSavepoint(xs);
+      bs.Write<uint32_t>(uint32_t(xs.registers.size()));
+      bs.Write(xs.registers.data(), xs.registers.size() * sizeof(xs.registers[0]));
+      bs.Write<uint32_t>(uint32_t(xs.bitmap.size()));
+      bs.Write(xs.bitmap.data(), xs.bitmap.size() * sizeof(xs.bitmap[0]));
+      bs.Write<uint32_t>(uint32_t(std::count_if(xs.contexts.begin(), xs.contexts.end(), [](auto& c) { return c.allocated; })));
+      for (uint32_t i = 0; i < xs.contexts.size(); ++i)
+        if (xs.contexts[i].allocated) bs.Write<uint32_t>(i), bs.Write(&xs.contexts[i], sizeof(xs.contexts[i]));
+    }
     kernel_len = bs.offset();
   };
   SavepointStats st;
@@ -1207,6 +1225,35 @@ bool LoadSavepointFile(const std::string& path) {
       SPLOAD_ERR("[savepoint] load: audio clients restore failed");
       return false;
     }
+  }
+  if (kbs.Read<uint32_t>()) {  // XMA decoder state (see the save side)
+    static_assert(std::is_trivially_copyable_v<rex::audio::XmaContext::SavepointState>);
+    auto* audio = dynamic_cast<rex::audio::AudioSystem*>(Runtime::instance()->audio_system());
+    auto* xma = audio ? audio->xma_decoder() : nullptr;
+    rex::audio::XmaDecoder::SavepointState xs, now;
+    if (xma) xma->CaptureSavepoint(now);
+    xs.registers.resize(kbs.Read<uint32_t>());
+    kbs.Read(xs.registers.data(), xs.registers.size() * sizeof(xs.registers[0]));
+    xs.bitmap.resize(kbs.Read<uint32_t>());
+    kbs.Read(xs.bitmap.data(), xs.bitmap.size() * sizeof(xs.bitmap[0]));
+    xs.contexts.resize(now.contexts.size());  // not in the file = not allocated, not enabled, empty buffers
+    bool fits = xma && xs.registers.size() == now.registers.size() && xs.bitmap.size() == now.bitmap.size() &&
+                xs.registers[rex::audio::XmaRegister::ContextArrayAddress] ==
+                    now.registers[rex::audio::XmaRegister::ContextArrayAddress];
+    for (uint32_t n = kbs.Read<uint32_t>(); n; --n) {
+      uint32_t i = kbs.Read<uint32_t>();
+      rex::audio::XmaContext::SavepointState c;
+      kbs.Read(&c, sizeof(c));
+      if (i < xs.contexts.size()) xs.contexts[i] = c; else fits = false;
+    }
+    if (!fits) {
+      SPLOAD_ERR("[savepoint] load: XMA decoder state does not fit this process (context array or register file differs)");
+      return false;
+    }
+    const bool was_paused = xma->is_paused();
+    if (!was_paused) xma->Pause();  // the worker must not decode a context while its buffers are replaced
+    xma->RewindSavepoint(xs);
+    if (!was_paused) xma->Resume();
   }
 
   verify_words("after objects");
