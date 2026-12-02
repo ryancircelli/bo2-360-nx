@@ -63,15 +63,19 @@ bool build_mulhdu(BuilderContext& ctx);
 bool build_mulhw(BuilderContext& ctx);
 bool build_mulhwu(BuilderContext& ctx);
 bool build_mulld(BuilderContext& ctx);
+bool build_mulldo(BuilderContext& ctx);
 bool build_mulli(BuilderContext& ctx);
 bool build_mullw(BuilderContext& ctx);
+bool build_mullwo(BuilderContext& ctx);
 
 // Negation
 bool build_neg(BuilderContext& ctx);
+bool build_nego(BuilderContext& ctx);
 
 // Subtraction
 bool build_subf(BuilderContext& ctx);
 bool build_subfc(BuilderContext& ctx);
+bool build_subfco(BuilderContext& ctx);
 bool build_subfe(BuilderContext& ctx);
 bool build_subfic(BuilderContext& ctx);
 bool build_subfme(BuilderContext& ctx);
@@ -301,6 +305,7 @@ bool build_ld(BuilderContext& ctx);
 bool build_ldu(BuilderContext& ctx);
 bool build_ldx(BuilderContext& ctx);
 bool build_ldux(BuilderContext& ctx);
+bool build_ldbrx(BuilderContext& ctx);
 
 // Atomic load and reserve
 bool build_lwarx(BuilderContext& ctx);
@@ -336,6 +341,7 @@ bool build_stwux(BuilderContext& ctx);
 bool build_stwx(BuilderContext& ctx);
 bool build_stwbrx(BuilderContext& ctx);
 bool build_stmw(BuilderContext& ctx);
+bool build_lmw(BuilderContext& ctx);
 
 // Atomic store conditional
 bool build_stwcx(BuilderContext& ctx);
@@ -346,6 +352,7 @@ bool build_std(BuilderContext& ctx);
 bool build_stdu(BuilderContext& ctx);
 bool build_stdx(BuilderContext& ctx);
 bool build_stdux(BuilderContext& ctx);
+bool build_stdbrx(BuilderContext& ctx);
 
 // Floating point stores
 bool build_stfd(BuilderContext& ctx);

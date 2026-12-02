@@ -173,6 +173,31 @@ bool build_mulld(BuilderContext& ctx) {
   return true;
 }
 
+bool build_mulldo(BuilderContext& ctx) {
+  const auto rD = ctx.r(ctx.insn.operands[0]);
+  const auto rA = ctx.r(ctx.insn.operands[1]);
+  const auto rB = ctx.r(ctx.insn.operands[2]);
+  ctx.println("{}.ov = __builtin_mul_overflow({}.s64, {}.s64, &{}.s64);", ctx.xer(), rA, rB,
+              ctx.temp());
+  ctx.println("{}.s64 = {}.s64;", rD, ctx.temp());
+  ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
+  emitRecordFormCompare(ctx);
+  return true;
+}
+
+bool build_mullwo(BuilderContext& ctx) {
+  const auto rD = ctx.r(ctx.insn.operands[0]);
+  const auto rA = ctx.r(ctx.insn.operands[1]);
+  const auto rB = ctx.r(ctx.insn.operands[2]);
+  ctx.println("{}.s64 = int64_t({}.s32) * int64_t({}.s32);", ctx.temp(), rA, rB);
+  ctx.println("{}.s64 = int32_t({}.s64);", rD, ctx.temp());
+  ctx.println("{}.ov = {}.s64 < INT32_MIN || {}.s64 > INT32_MAX;", ctx.xer(), ctx.temp(),
+              ctx.temp());
+  ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
+  emitRecordFormCompare(ctx);
+  return true;
+}
+
 bool build_mulli(BuilderContext& ctx) {
   // Use unsigned multiplication to avoid signed overflow UB (PPC wraps on overflow)
   ctx.println("\t{}.s64 = static_cast<int64_t>({}.u64 * static_cast<uint64_t>({}));",
@@ -220,6 +245,16 @@ bool build_neg(BuilderContext& ctx) {
   return true;
 }
 
+bool build_nego(BuilderContext& ctx) {
+  auto rD = ctx.r(ctx.insn.operands[0]);
+  auto rA = ctx.r(ctx.insn.operands[1]);
+  ctx.println("{}.s64 = static_cast<int64_t>(-{}.u64);", rD, rA);
+  ctx.println("{}.ov = {}.s64 == INT64_MIN;", ctx.xer(), rA);
+  ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
+  emitRecordFormCompare(ctx);
+  return true;
+}
+
 //=============================================================================
 // Subtraction
 //=============================================================================
@@ -236,6 +271,19 @@ bool build_subfc(BuilderContext& ctx) {
               ctx.r(ctx.insn.operands[1]));
   ctx.println("\t{}.u64 = {}.u64 - {}.u64;", ctx.r(ctx.insn.operands[0]),
               ctx.r(ctx.insn.operands[2]), ctx.r(ctx.insn.operands[1]));
+  emitRecordFormCompare(ctx);
+  return true;
+}
+
+bool build_subfco(BuilderContext& ctx) {
+  auto rD = ctx.r(ctx.insn.operands[0]);
+  auto rA = ctx.r(ctx.insn.operands[1]);
+  auto rB = ctx.r(ctx.insn.operands[2]);
+  ctx.println("{}.ca = {}.u32 >= {}.u32;", ctx.xer(), rB, rA);
+  ctx.println("{}.u64 = {}.u64 - {}.u64;", rD, rB, rA);
+  ctx.println("{}.ov = ((({}.s64 ^ {}.s64) & ({}.s64 ^ {}.s64)) < 0);", ctx.xer(), rB, rA, rB,
+              rD);
+  ctx.println("{}.so |= {}.ov;", ctx.xer(), ctx.xer());
   emitRecordFormCompare(ctx);
   return true;
 }

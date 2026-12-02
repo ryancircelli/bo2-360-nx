@@ -203,6 +203,16 @@ bool build_ldux(BuilderContext& ctx) {
   return true;
 }
 
+bool build_ldbrx(BuilderContext& ctx) {
+  ctx.print("\t{}.u64 = __builtin_bswap64({}(", ctx.r(ctx.insn.operands[0]),
+            ctx.mmio_check_x_form() ? "REX_MM_LOAD_U64"
+            : ctx.stack_x_form() ? "REX_STACK_LOAD_U64" : "REX_LOAD_U64");
+  if (ctx.insn.operands[1] != 0)
+    ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
+  ctx.println("{}.u32));", ctx.r(ctx.insn.operands[2]));
+  return true;
+}
+
 //=============================================================================
 // Atomic Load and Reserve
 //=============================================================================
@@ -402,12 +412,36 @@ bool build_stmw(BuilderContext& ctx) {
   return true;
 }
 
+bool build_lmw(BuilderContext& ctx) {
+  uint32_t rD = ctx.insn.operands[0];
+  int32_t offset = static_cast<int32_t>(ctx.insn.operands[1]);
+  uint32_t rA = ctx.insn.operands[2];
+  if (rA != 0)
+    ctx.println("\t{} = {}.u32 + {};", ctx.ea(), ctx.r(rA), offset);
+  else
+    ctx.println("\t{} = {};", ctx.ea(), offset);
+  const char* load_macro = rA == 1 ? "REX_STACK_LOAD_U32" : "REX_LOAD_U32";
+  for (uint32_t i = rD; i <= 31; ++i)
+    ctx.println("\t{}.u64 = {}({} + {});", ctx.r(i), load_macro, ctx.ea(), (i - rD) * 4);
+  return true;
+}
+
 bool build_stwbrx(BuilderContext& ctx) {
   ctx.print("{}", ctx.mmio_check_x_form()  ? "\tREX_MM_STORE_U32("
                       : ctx.stack_x_form() ? "\tREX_STACK_STORE_U32(" : "\tREX_STORE_U32(");
   if (ctx.insn.operands[1] != 0)
     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
   ctx.println("{}.u32, __builtin_bswap32({}.u32));", ctx.r(ctx.insn.operands[2]),
+              ctx.r(ctx.insn.operands[0]));
+  return true;
+}
+
+bool build_stdbrx(BuilderContext& ctx) {
+  ctx.print("{}", ctx.mmio_check_x_form() ? "\tREX_MM_STORE_U64("
+                      : ctx.stack_x_form() ? "\tREX_STACK_STORE_U64(" : "\tREX_STORE_U64(");
+  if (ctx.insn.operands[1] != 0)
+    ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
+  ctx.println("{}.u32, __builtin_bswap64({}.u64));", ctx.r(ctx.insn.operands[2]),
               ctx.r(ctx.insn.operands[0]));
   return true;
 }
