@@ -750,6 +750,11 @@ def g_speedrun(a, G):
                 if p[0] == 'present_submit':
                     f.write(f'{p[1]}\t{int(p[2]) / 1000:.3f}\t-\t-\t-\t-\t-\t1\n')
                     n += 1
+    glog = G.log()
+    if glog:   # runq reads game.log (OUT, or OUT/run) for the SDK bench ('[bench] json' lines) and puts it in result.json
+        os.makedirs(os.path.join(a.out, 'run'), exist_ok=True)
+        shutil.copyfile(glog, os.path.join(a.out, 'run', 'game.log'))
+        shutil.copyfile(glog, os.path.join(a.out, 'game.log'))   # a custom-command job's run dir is OUT itself
     ok = alive and n > 200
     return out_line('PASS' if ok else 'FAIL', 'speedrun', a.game, f'alive {alive} frames {n} csv {csv}', a.out, a.out)
 
@@ -1232,15 +1237,50 @@ def g_speed_bench(a):
 SPEED_SIGMA = {'nfsmw': 0.02}   # 2 valid same-build runs 58.52/58.19 (0.56% apart) -> 2%, rounded up; fh1 unmeasured (its one run was invalid: compiler overlap)
 
 
+def g_speed_bench_other(a):
+    """Non-bo2 games: the drive route runs live (class bench, solo) and the SDK bench window is armed by cvar at a presented
+    frame (--arm-frame, after the route reaches gameplay; --bench-frames long). Every app carries the bench; draws come from the
+    Metal draw path, so abverdict --bench judges CPU work per 1000 draws (cancels scene content). Not frame-locked: the route is
+    wall-timed, so content differs a little between runs; use --pairs 3+ (runs per side)."""
+    abv = os.path.join(SPOOL, 'bin', 'abverdict.py')
+    base = a.out or default_out(a.game, 'speed-bench')
+    for app in (a.a, a.b):
+        if sh(['grep', '-rlaqF', '[bench] done', os.path.join(app, 'Contents', 'MacOS')]).returncode:
+            return out_line('FAIL', 'speed', a.game, f'{app} has no SDK bench (built before bench_arm_frame); use the fps-pair gate', base, base)
+    envs = [f'REX_BENCH_FRAMES={a.bench_frames}', f'REX_BENCH_ARM_FRAME={a.arm_frame}']
+    outs = {'A': [], 'B': []}
+    for n in range(1, a.pairs + 1):
+        jobs = []
+        for side, app in (('A', a.a), ('B', a.b)) if n % 2 else (('B', a.b), ('A', a.a)):
+            out = os.path.join(base, f'{side}{n}')
+            outs[side].append(out)
+            b = argparse.Namespace(**vars(a)); b.gate, b.out, b.env = 'speedrun', out, list(a.env) + envs
+            cmd = [RUNQ, 'submit', '--class', 'bench', '--solo', '--timing', '--app', app, '--name', f'gate-bench-{a.game}-{side}{n}', '--out', out, '--timeout', '1800']
+            for e in envs:   # job env too: runq refuses a bench class job without bench settings and checks the app has them
+                cmd += ['--env', e]
+            r = sh(cmd + ['--'] + inner_args(b, out))
+            m = re.search(r'job (\S+)', r.stdout)
+            if not m:
+                return out_line('FAIL', 'speed', a.game, f'submit failed: {(r.stdout + r.stderr)[-200:]}', base)
+            jobs.append(m.group(1))
+        sh([RUNQ, 'wait'] + jobs)
+        if n < 2:
+            continue
+        v = sh(['python3', abv, '--bench', '--a'] + outs['A'] + ['--b'] + outs['B'])
+        print(v.stdout.strip())
+        if v.returncode == 0:
+            words = re.findall(r'-> (FASTER|SLOWER|SAME)', v.stdout)
+            return out_line('FAIL' if 'SLOWER' in words else 'PASS', 'speed', a.game, f'bench {"/".join(words)} after {n} runs per side: ' + ' | '.join(l for l in v.stdout.splitlines() if '->' in l), base, base)
+    return out_line('FAIL', 'speed', a.game, f'no bench verdict after {a.pairs} runs per side (MORE = same within noise)', base, base)
+
+
 def g_speed(a):
     """A/B speed pairs through the queue (class perf, solo) and abverdict; bo2 uses town4 via runq's route runs."""
     abv = os.path.join(SPOOL, 'bin', 'abverdict.py')
     if not (a.a and a.b):
         sys.exit('speed needs --a APP --b APP (the two builds to compare)')
     if a.bench:
-        if a.game != 'bo2':
-            sys.exit('speed --bench is bo2 only (the other games have no bench)')
-        return g_speed_bench(a)
+        return g_speed_bench(a) if a.game == 'bo2' else g_speed_bench_other(a)
     outs = {'A': [], 'B': []}
     base = a.out or default_out(a.game, 'speed')
     # Control cache: pair 1 always runs a fresh control A (interleaved with B, same machine state). Pairs 2+ reuse
@@ -1447,7 +1487,7 @@ def main():
     p.add_argument('--rewind', action='store_true', help='loads: loads 2..N rewind an in-memory save point (see --save-at)')
     p.add_argument('--save-at', dest='save_at', help='loads --rewind: take the save when this log line appears (default: after load 1)')
     p.add_argument('--reload', help="loads: control command for loads 2..N (e.g. 'cmd map_restart')")   # all: the boot,guide,drive result dirs
-    p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed bo2: deterministic bench instead of fps pairs'), p.add_argument('--no-control-cache', action='store_true')
+    p.add_argument('--a'), p.add_argument('--b'), p.add_argument('--pairs', type=int, default=3), p.add_argument('--bench', action='store_true', help='speed: SDK bench (CPU work per 1000 draws, GPU ms) instead of fps pairs; bo2 uses its bench route, other games arm by cvar'), p.add_argument('--no-control-cache', action='store_true'), p.add_argument('--bench-frames', type=int, default=1500, help='speed --bench non-bo2: window length in presented frames'), p.add_argument('--arm-frame', type=int, default=3000, help='speed --bench non-bo2: presented frame where the window starts (after the route reaches gameplay)')
     p.add_argument('--only'), p.add_argument('--repo'), p.add_argument('--head', default='HEAD'), p.add_argument('--integration', default='origin/main')
     p.add_argument('--allow-loss', action='append', default=[], dest='allow_loss', help='install: loss ids (from the diff) that are intended, comma-separated or repeated'), p.add_argument('--dest'), p.add_argument('--restore-dir', dest='restore_dir'), p.add_argument('--dry-run', action='store_true')
     p.add_argument('--waive-gate', action='append', default=[], dest='waive_gate', help='install: manifest gate to skip (broken detector, evidence viewed by hand; manager approval)')
