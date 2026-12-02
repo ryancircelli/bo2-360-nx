@@ -15,6 +15,7 @@ namespace rex::kernel::xam {
 u32 XamNotifyCreateListener_entry(u64 mask, u32 max_version);
 u32 XamNotifyCreateListenerInternal_entry(u64 mask, u32 is_system, u32 max_version);
 u32 XNotifyGetNext_entry(u32 handle, u32 match_id, mapped_u32 id_ptr, mapped_u32 param_ptr);
+u32 XamShowSigninUI_entry(u32 users_needed, u32 flags);
 }  // namespace rex::kernel::xam
 
 using namespace rex;
@@ -63,6 +64,33 @@ TEST_CASE("The first system listener gets the startup notifications, later ones 
   }
   CHECK_FALSE(Next(first).any);
   CHECK_FALSE(Next(second).any);
+}
+
+TEST_CASE("XamShowSigninUI validates pane counts and broadcasts the current sign-in state", "[runtime][notify][xam]") {
+  Fixture f;
+  const uint32_t listener = XamNotifyCreateListener_entry(1, 10);
+  // Consume the synthetic startup notifications before observing this call.
+  for (int i = 0; i < 8; ++i) REQUIRE(Next(listener).any);
+  CHECK_FALSE(Next(listener).any);
+
+  // The XDK Guide.ShowSignIn API documents pane counts of 1, 2, or 4.
+  for (const uint32_t pane_count : {0u, 3u, 5u}) {
+    CHECK(XamShowSigninUI_entry(pane_count, 0) == X_ERROR_INVALID_PARAMETER);
+    uint32_t notifications = 0;
+    while (Next(listener).any) ++notifications;
+    CHECK(notifications == 0);
+  }
+
+  CHECK(XamShowSigninUI_entry(1, 0) == X_ERROR_SUCCESS);
+  const auto signin = Next(listener);
+  REQUIRE(signin.any);
+  CHECK(signin.id == 0xA);
+  CHECK(signin.param == f.kernel()->signed_in_user_mask());
+  const auto ui_closed = Next(listener);
+  REQUIRE(ui_closed.any);
+  CHECK(ui_closed.id == 0x9);
+  CHECK(ui_closed.param == 0);
+  CHECK_FALSE(Next(listener).any);
 }
 
 TEST_CASE("A listener that is not a system listener does not consume the startup notifications", "[runtime][notify][xam]") {

@@ -224,6 +224,10 @@ add_executable(xam_nui_tests kernel/xam_nui_test.cpp)
 target_link_libraries(xam_nui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_nui_tests COMMAND xam_nui_tests)
 
+add_executable(xam_voice_tests kernel/xam_voice_test.cpp)
+target_link_libraries(xam_voice_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+add_test(NAME xam_voice_tests COMMAND xam_voice_tests)
+
 add_executable(xam_show_ui_tests kernel/xam_show_ui_test.cpp)
 target_link_libraries(xam_show_ui_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_show_ui_tests COMMAND xam_show_ui_tests)
@@ -294,7 +298,9 @@ target_include_directories(xam_info_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(xam_info_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME xam_info_tests COMMAND xam_info_tests)
 
-add_executable(kernel_stub_returns_tests kernel/stub_returns_test.cpp)
+add_executable(kernel_stub_returns_tests kernel/stub_returns_test.cpp kernel/backfill_round2_batch1_test.cpp
+    kernel/backfill_round2_batch2_test.cpp kernel/backfill_round2_batch3_test.cpp
+    kernel/backfill_round2_batch4_test.cpp)
 target_include_directories(kernel_stub_returns_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(kernel_stub_returns_tests PRIVATE rexruntime Catch2::Catch2WithMain)
 add_test(NAME kernel_stub_returns_tests COMMAND kernel_stub_returns_tests)
