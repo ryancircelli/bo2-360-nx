@@ -182,9 +182,32 @@ class Sim(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+
         self.stub_system()
         self.write_config({})
         self.log, self.seen_running, self.dead_since = [], set(), {}
+
+    def test_build_token_handoff_is_fifo_and_skips_granted_or_inactive(self):
+        rows = [
+            {'pid': 10, 'tokens': 1, 'waiting': True, 'registered': '2026-11-26 22:00:02'},
+            {'pid': 11, 'tokens': 1, 'waiting': True, 'registered': '2026-11-26 22:00:01'},
+            {'pid': 12, 'tokens': 4, 'waiting': True, 'registered': '2026-11-26 22:00:00'},
+            {'pid': 13, 'tokens': 1, 'waiting': False, 'registered': '2026-11-26 22:00:00'},
+            {'pid': 14, 'tokens': 1, 'waiting': True, 'registered': '2026-11-26 22:00:00'},
+        ]
+        alive = lambda pid: pid != 14
+        self.assertEqual([r['pid'] for r in q.build_token_waiters(rows, alive, granted={10})], [11])
+        pid = self.world.spawn(['sim', '9999'], None)
+        q.wjson(os.path.join(q.D['builds'], f'{pid}.json'),
+                {'pid': pid, 'tokens': 1, 'waiting': True, 'registered': '2026-11-26 22:00:00'})
+        d = q.Daemon()
+        d.fifo = os.open(q.FIFO, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, d.fifo)
+        os.write(d.fifo, b'+')
+        d.handoff_build_tokens()
+        self.assertEqual(Path(q.D['builds'], f'{pid}.grant').read_bytes(), b'+')
+        with self.assertRaises(BlockingIOError):
+            os.read(d.fifo, 1)
 
     def stub_system(self):
         """Machine probes: an otherwise idle Mac on mains power."""

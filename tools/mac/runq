@@ -114,8 +114,6 @@ PERF_ACTIVITY_QUIET_S = 120
 QUIET_LOAD_LIMIT = 16
 QUIET_WAIT_CAP_S = 300
 QUIET_MIN_ADAPTER_W = 90
-BUILD_INTERLEAVE_WINDOW_S = 12 * 60
-BUILD_WAIT_BEFORE_WINDOW_S = 5 * 60
 COMPILE_CPU_DELTA_THRESHOLD_S = 0.05
 COMPILER_INVALID_CPU_S = 2.0
 COMPILER_INVALID_WALL_S = 5.0
@@ -1641,13 +1639,8 @@ def games_outside(own_pgids):
     return found
 
 
-def defer_perf_for_builds(job, interleave_active):
-    return interleave_active and job_class(job) == CLASSES['perf']
-
-
-def defer_perf_for_activity(job, interleave_active, builds_busy, compiler_busy, in_perf_batch=False):
-    return defer_perf_for_builds(job, interleave_active) or (
-        job_class(job) == CLASSES['perf'] and ((builds_busy and not in_perf_batch) or compiler_busy))
+def defer_perf_for_activity(job, builds_busy, compiler_busy, in_perf_batch=False):
+    return job_class(job) == CLASSES['perf'] and ((builds_busy and not in_perf_batch) or compiler_busy)
 
 
 def can_finish_daemon_shutdown(running_jobs, active_buildq, compiler_count):
@@ -1665,15 +1658,6 @@ def runq_solo_active():
 
 def buildq_command_allowed(solo_quiet_active):
     return not solo_quiet_active
-
-
-def should_open_build_window(waiting_builds, oldest_wait_s):
-    return waiting_builds > 0 and oldest_wait_s >= BUILD_WAIT_BEFORE_WINDOW_S
-
-
-def defer_solo_for_build_window(job, window_active):
-    return window_active and (is_solo(job) or bool(job.get('quiet_machine')) or
-                              job_class(job) == CLASSES['perf'])
 
 
 def pause_end(c):
@@ -1717,6 +1701,14 @@ def active_build_count(build_pids, stopped_pids=None):
     return sum(1 for pid in build_pids if pid not in stopped)
 
 
+def build_token_waiters(records, alive_fn, granted=()):
+    """Oldest live one-token clients first; a grant file prevents duplicate handoff."""
+    granted = set(granted)
+    waiting = [b for b in records if b.get('waiting') and b.get('tokens') == 1 and
+               b.get('pid') and int(b['pid']) not in granted and alive_fn(int(b['pid']))]
+    return sorted(waiting, key=lambda b: (b.get('registered') or '', int(b['pid'])))
+
+
 def active_builds(stopped_pids=None):
     pids = []
     for f in os.listdir(D['builds']):
@@ -1731,23 +1723,6 @@ def active_builds(stopped_pids=None):
             except OSError:
                 pass
     return active_build_count(pids, stopped_pids)
-
-
-def oldest_build_wait_s(now=None):
-    now = time.time() if now is None else now
-    waits = []
-    for f in os.listdir(D['builds']):
-        if not f.endswith('.json'):
-            continue
-        b = rjson(os.path.join(D['builds'], f)) or {}
-        registered = b.get('registered') or b.get('started')
-        if b.get('pid') and alive(b['pid']) and registered:
-            try:
-                started = time.mktime(time.strptime(registered, '%Y-%m-%d %H:%M:%S'))
-                waits.append(max(0, now - started))
-            except ValueError:
-                continue
-    return max(waits, default=0)
 
 
 # ------------------------------------------------------------------ daemon
@@ -1855,9 +1830,6 @@ class Daemon:
         self.last_external_build_activity = restorable_external_activity(
             st.get('last_external_build_activity'), st.get('last_external_build_activity_source'))
         self.last_external_build_activity_source = ('outside' if self.last_external_build_activity is not None else None)
-        self.build_interleave_until = float(self.c.get('build_interleave_until') or st.get('build_interleave_until') or 0)
-        if self.build_interleave_until > time.time() + BUILD_INTERLEAVE_WINDOW_S:
-            self.build_interleave_until = time.time() + BUILD_INTERLEAVE_WINDOW_S
         self.perf_batch = set(st.get('perf_batch') or [])
         self.stop_requested = False
         self.handoff = False
@@ -1912,19 +1884,9 @@ class Daemon:
         # (11-23 19:13-19:30: cap 0 'preparing' with 10 builds waiting while the queue was paused).
         if paused(self.c) and not self.jobs and not self.quiet_starting:
             return self.c['idle_cap'], 'queue paused (paused_until): idle build cap'
-        build_window = self.build_interleave_active()
         quiet = [j['job'].get('name', j['job']['id']) for j in self.jobs.values()
                  if j['job'].get('quiet_machine') or is_solo(j['job']) or
                  job_class(j['job']) == CLASSES['perf']]
-        if build_window and not quiet and not self.quiet_starting:
-            measured = [j['job'].get('name', j['job']['id']) for j in self.jobs.values()
-                        if is_measured(j['job'])]
-            if measured:
-                return self.c['game_cap'], 'build window with measured game(s): ' + ', '.join(measured)
-            if self.jobs or self.outside:
-                return min(self.c.get('run_cap', 12), self.c['idle_cap']), \
-                    f'build window with {len(self.jobs) + len(self.outside)} unmeasured game(s)'
-            return self.c['idle_cap'], 'build window: no solo jobs; idle build cap'
         # Builds stay up while ordinary games still drain ahead of a speed batch (a 29 min Forza drive froze every build
         # for the whole drain, 11-23); the cap drops to 0 only when no such game remains or a quiet job is starting.
         draining = [j for j in self.jobs.values() if not (is_solo(j['job']) or j['job'].get('quiet_machine') or
@@ -1957,6 +1919,56 @@ class Daemon:
         if time.time() - self.last_repair > 30:
             self.last_repair = time.time()
             self.refill()
+
+    def handoff_build_tokens(self):
+        """Give available pool tokens directly to waiting one-token builds before active builds can retake them."""
+        cap, _ = self.cap_now()
+        if cap <= 0 or runq_solo_active():
+            return
+        lock = os.open(POOL_LOCK, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return
+            records = []
+            for name in os.listdir(D['builds']):
+                if not name.endswith('.json'):
+                    continue
+                rec = rjson(os.path.join(D['builds'], name)) or {}
+                if rec:
+                    records.append(rec)
+            grants = {int(name[:-6]) for name in os.listdir(D['builds']) if name.endswith('.grant')
+                      and name[:-6].isdigit()}
+            registered = {int(b['pid']) for b in records if b.get('pid') and alive(int(b['pid']))}
+            for pid in grants - registered:
+                try:
+                    os.unlink(os.path.join(D['builds'], f'{pid}.grant'))
+                    os.write(self.fifo, b'+')
+                    grants.discard(pid)
+                    self.log(f'reclaimed build token grant for exited buildq pid {pid}')
+                except FileNotFoundError:
+                    pass
+            for build in build_token_waiters(records, alive, grants):
+                try:
+                    token = os.read(self.fifo, 1)
+                except BlockingIOError:
+                    break
+                if not token:
+                    break
+                path = os.path.join(D['builds'], f"{int(build['pid'])}.grant")
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    os.write(fd, b'+')
+                    os.close(fd)
+                    self.log(f'build token handed to waiting buildq pid {build["pid"]}')
+                except FileExistsError:
+                    os.write(self.fifo, token)
+        finally:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            finally:
+                os.close(lock)
 
     # --- jobs
     def queued(self):
@@ -2758,31 +2770,6 @@ class Daemon:
                     pass
             del self.jobs[jid]
             self.perf_batch.discard(jid)
-            if is_solo(j['job']) or j['job'].get('quiet_machine'):
-                builds_waiting = active_builds()
-                wait_s = oldest_build_wait_s()
-                if should_open_build_window(builds_waiting, wait_s) and self.phase['phase'] != 'solo':
-                    self.build_interleave_until = max(self.build_interleave_until,
-                                                      time.time() + BUILD_INTERLEAVE_WINDOW_S)
-                    self.log(f'build window opened after {jid}: {builds_waiting} buildq job(s), '
-                             'oldest waited ' + f'{int(wait_s)}s; up to {BUILD_INTERLEAVE_WINDOW_S}s')
-
-    def build_interleave_active(self):
-        if not self.build_interleave_until:
-            return False
-        builds_waiting = active_builds()
-        if not builds_waiting:
-            self.log('build interleave ended: no waiting buildq jobs')
-            self.build_interleave_until = 0.0
-            return False
-        remaining = self.build_interleave_until - time.time()
-        if remaining <= 0:
-            self.log(f'build interleave ended: {builds_waiting} buildq job(s) remain after '
-                     f'{BUILD_INTERLEAVE_WINDOW_S}s')
-            self.build_interleave_until = 0.0
-            return False
-        return True
-
     def write_state(self):
         wjson(STATE, {'pid': os.getpid(), 'updated': now_s(), 'nice': os.getpriority(os.PRIO_PROCESS, 0),
                       'slots': self.c['slots'], 'idle_cap': self.c['idle_cap'], 'game_cap': self.c['game_cap'],
@@ -2792,8 +2779,6 @@ class Daemon:
                       'paused_until': self.c.get('paused_until') if paused(self.c) else None,
                       'paused_until_s': pause_end(self.c) if paused(self.c) else None,
                       'quiet': os.path.exists(QUIET),
-                      'build_interleave_until': self.build_interleave_until,
-                      'build_interleave_window_s': BUILD_INTERLEAVE_WINDOW_S,
                       'power_hold': self.power_hold,
                       'perf_hold': self.perf_hold,
                       'last_external_build_activity': self.last_external_build_activity,
@@ -3066,7 +3051,6 @@ class Daemon:
         if self.stop_requested and not self.jobs:
             # A TERM stops new launches; release the perf hold so token-waiting buildq jobs can finish.
             self.perf_batch.clear()
-            self.build_interleave_until = 0.0
         self.kill_orphan_games()
         self.outside = (games_outside({j['proc'].pid for j in self.jobs.values()})
                         if self.c.get('count_outside_games', True) else [])
@@ -3089,9 +3073,6 @@ class Daemon:
         reserved = lambda: game_slot_usage(self.jobs.values(), PROCESS_SNAPSHOT or [],
                                             getattr(self, 'game_cap_stopped_this_tick', set())) + len(self.outside)
         while q and not self.stop_requested and (not paused(self.c) or pause_allow) and not solo_running and holding() < free:
-            if self.phase['phase'] == 'solo':
-                self.build_interleave_until = 0.0   # builds wait for the ordinary window; the batch is short
-            interleave_active = self.build_interleave_active()
             compiler_busy = (not self.freeze_outside and
                              (outside_compile_procs() if self.perf_batch else compile_procs()) != 0)
             builds_busy = active_builds() > 0
@@ -3111,20 +3092,17 @@ class Daemon:
                     continue
                 if not phase_admits(self.phase, is_solo(job), time.time(), machine_empty,
                                     estimate_s(job, self.hist), time.time() - job.get('submitted_t', time.time()),
-                                    solo_waiting, interleave_active, self.c, lane_ok and lane_safe(job), hold_left):
+                                    solo_waiting, False, self.c, lane_ok and lane_safe(job), hold_left):
                     continue
                 if adapter_hold_reason(job, self.power_status):
                     continue
                 if self.perf_hold and is_quiet(job):
                     continue
-                if not allowed_during_perf_batch(job, self.perf_batch, interleave_active, starved):
+                if not allowed_during_perf_batch(job, self.perf_batch, starved):
                     continue
                 if not self.perf_batch and job_class(job) == CLASSES['perf']:
                     continue
-                if defer_perf_for_activity(job, interleave_active, builds_busy, compiler_busy,
-                                           bool(self.perf_batch)):
-                    continue
-                if defer_solo_for_build_window(job, interleave_active):
+                if defer_perf_for_activity(job, builds_busy, compiler_busy, bool(self.perf_batch)):
                     continue
                 jobs_per_owner.append((qf, job))
             non_speed_running = sum(job_class(j['job']) != CLASSES['perf'] for j in self.jobs.values())
@@ -3148,6 +3126,7 @@ class Daemon:
             except Exception as e:   # never let laptop bookkeeping stop the Mac queue
                 self.log(f'reap_remote failed: {e!r}')
         self.throttle()
+        self.handoff_build_tokens()
         self.write_state()
         if self.handoff:
             self.log(f'handoff: daemon exits now; {len(self.jobs)} running job(s) and all builds keep going '
@@ -3376,7 +3355,7 @@ def perf_starved(last_perf_t, now, batch_open, perf_hold):
     return bool(batch_open) and not perf_hold and now - last_perf_t > PERF_STARVE_S
 
 
-def allowed_during_perf_batch(job, selected, interleave_active, starved=False):
+def allowed_during_perf_batch(job, selected, starved=False):
     """Preserve class order during a speed batch: higher classes may pass, lower classes wait. Once the batch has gone
     PERF_STARVE_S without a speed run (starved), proof and sweep jobs wait too: a steady stream of checks kept speed
     runs from ever starting (2026-11-13, 35 min after a restart with 13 speed jobs queued)."""
@@ -3384,9 +3363,7 @@ def allowed_during_perf_batch(job, selected, interleave_active, starved=False):
         return True
     klass = job_class(job)
     if starved and CLASSES['harness'] < klass < CLASSES['perf']:
-        return False   # also inside a build window: a 400 s check started there outlasts it and blocks the solo run
-    if interleave_active:
-        return True
+        return False   # a long check would outlast the solo window and block the queued speed job
     if klass > CLASSES['perf'] and not is_solo(job):   # a solo bench job is its own measured run: it takes its turn
         return False   # (fair_key); blocked it starved 5.7 h behind a perpetual perf batch (detbench-short-solo-s1)
     return klass != CLASSES['perf'] or job.get('id') in selected
@@ -4518,6 +4495,16 @@ def buildq(argv):
     try:
         while True:
             while got < tokens:   # (priority lane: tokens 0, loop skipped)
+                grant = os.path.join(D['builds'], f'{os.getpid()}.grant')
+                try:
+                    with open(grant, 'rb') as g:
+                        granted = g.read(1)
+                    os.unlink(grant)
+                    got += len(granted)
+                    if got >= tokens:
+                        break
+                except FileNotFoundError:
+                    pass
                 if older_multi_waiter(os.getpid(), registered, tokens):
                     time.sleep(0.5)   # FIFO: the oldest -t N waiter reserves the pool (1-token builds starved one for 6 h)
                     continue
@@ -4547,6 +4534,8 @@ def buildq(argv):
                 continue
             break
         w = time.time() - waited
+        wjson(rec, {'pid': os.getpid(), 'cmd': cmd, 'cwd': os.getcwd(), 'tokens': tokens,
+                    'jobserver': jobserver, 'registered': registered, 'started': registered, 'waiting': False})
         if w > 2:
             print(f'buildq: waited {w:.0f} s for build tokens (a game is running or the pool is busy)',
                   file=sys.stderr)
@@ -4583,7 +4572,8 @@ def buildq(argv):
         fcntl.flock(lk, fcntl.LOCK_UN)
         os.close(lk)
         os.close(fifo)
-        for f in (rec, os.path.join(D['builds'], f'{os.getpid()}.ccache-stats')):
+        for f in (rec, os.path.join(D['builds'], f'{os.getpid()}.ccache-stats'),
+                  os.path.join(D['builds'], f'{os.getpid()}.grant')):
             try:
                 os.unlink(f)
             except OSError:
@@ -4842,7 +4832,7 @@ def test_phases(bump_waiting):
     assert not phase_admits(sol, True, 5, False, 360, 5, True, False, c)               # needs an empty machine
     assert phase_admits(dict(sol, solo_started=3), True, 5, True, 360, 5, True, False, c)
     assert not phase_admits(sol, False, 5, True, 60, 5, True, False, c)                # ordinary waits in solo window...
-    assert not phase_admits(sol, False, 5, True, 60, 5, True, True, c)                 # ...even in a build window
+    assert not phase_admits(sol, False, 5, True, 60, 5, True, False, c)                # solo phase still blocks ordinary jobs
     assert not phase_admits(ord0, True, 5, True, 360, 5, True, False, c)
     assert phase_admits(ord0, False, 5, False, 60, 5, True, False, c)
     assert not phase_admits(closing, False, 1400, False, 60, 5, True, False, c)
@@ -4940,7 +4930,6 @@ def main():
         own = dict(P(41, 1, '/Users/x/Games/Launchers/BO2 Zombies.app/Contents/MacOS/bo2zm'), cpu_s=0.0, elapsed_s=9000.0)
         assert is_stray_test_game(stray) and not is_stray_test_game(own)
         assert 40 in solo_freeze_targets(snap + [stray], {1}, {10}, '', prev), 'stray test game frozen in solo run'
-        import tempfile
         with tempfile.TemporaryDirectory() as td:   # unknown-name game: recognised by the rexglue libs beside it
             md = os.path.join(td, 'New Game.app/Contents/MacOS'); os.makedirs(md)
             open(os.path.join(md, 'librexruntime.dylib'), 'w').close()
@@ -5035,14 +5024,10 @@ def main():
         os.execvpe(argv[0], argv, os.environ)
     elif sub == '_test-games-cap':
         test_games_cap_simulator()
-    elif sub == '_test-build-interleave':
+    elif sub == '_test-build-admission':
         fake = [{'id': 'perf-a', 'class': CLASSES['perf'], 'solo': True},
                 {'id': 'perf-b', 'class': CLASSES['perf'], 'solo': True},
                 {'id': 'proof', 'class': CLASSES['proof'], 'solo': True}]
-        held = [j['id'] for j in fake if not defer_perf_for_builds(j, True)]
-        released = [j['id'] for j in fake if not defer_perf_for_builds(j, False)]
-        assert held == ['proof'], held
-        assert released == ['perf-a', 'perf-b', 'proof'], released
         assert adapter_hold_reason({'class': CLASSES['perf']},
                                    {'connected': False, 'ac': False, 'watts': 0}) == 'held: no charger'
         assert adapter_hold_reason({'class': CLASSES['perf']},
@@ -5050,9 +5035,9 @@ def main():
         assert adapter_hold_reason({'quiet_machine': True, 'class': CLASSES['sweep']},
                                    {'connected': True, 'ac': True, 'watts': 94}) is None
         assert [j['id'] for j in fake if j['class'] == CLASSES['perf']] == ['perf-a', 'perf-b']
-        drained = [j['id'] for j in fake if not defer_perf_for_activity(j, False, True, False)]
-        compiling = [j['id'] for j in fake if not defer_perf_for_activity(j, False, False, True)]
-        clear = [j['id'] for j in fake if not defer_perf_for_activity(j, False, False, False)]
+        drained = [j['id'] for j in fake if not defer_perf_for_activity(j, True, False)]
+        compiling = [j['id'] for j in fake if not defer_perf_for_activity(j, False, True)]
+        clear = [j['id'] for j in fake if not defer_perf_for_activity(j, False, False)]
         assert drained == ['proof'] and compiling == ['proof'], (drained, compiling)
         assert clear == ['perf-a', 'perf-b', 'proof'], clear
         late = {'compiler_activity': {2718: {'pid': 2718, 'cpu_delta_s': 2.47, 'observed_s': 0.0},
@@ -5073,15 +5058,10 @@ def main():
                                              already_open, False)
         perf = {'id': 'p', 'class': CLASSES['perf']}
         # buildq registers before receiving tokens; it has no compiler child while blocked at the FIFO.
-        assert defer_perf_for_activity(perf, False, True, False, False)
-        assert not defer_perf_for_activity(perf, False, True, False, True)
-        assert defer_perf_for_activity(perf, False, True, True, True)
+        assert defer_perf_for_activity(perf, True, False, False)
+        assert not defer_perf_for_activity(perf, True, False, True)
+        assert defer_perf_for_activity(perf, True, True, True)
         test_phases(bump_waiting)
-        assert should_open_build_window(11, 300)
-        assert not should_open_build_window(11, 299)
-        assert not should_open_build_window(0, 600)
-        assert defer_solo_for_build_window({'class': CLASSES['proof'], 'solo': True}, True)
-        assert not defer_solo_for_build_window({'class': CLASSES['proof'], 'solo': False}, True)
         assert not buildq_command_allowed(True) and buildq_command_allowed(False)
         assert quiet_fps_required({'quiet_machine': True, 'cmd': ['/runq/bin/boot_test.sh']})
         assert not quiet_fps_required({'quiet_machine': True, 'no_fps': True,
@@ -5295,7 +5275,7 @@ def main():
         assert live and live['instr'] > 0 and live['age_s'] > 0, live
         assert any(v['v'][0] + v['v'][3] > 0 for v in thread_work_counters(os.getpid()).values())
         print('runq scheduling dry-run passed: build drain, FIFO batch threshold, 30-minute age, urgent single, '
-              'solo speed jobs, five-minute build-window trigger, non-solo smoke allowance, registered buildq waiters, '
+              'solo speed jobs, non-solo smoke allowance, registered buildq waiters, '
               'CPU-delta compiler detection, sticky outside-build cooldown, hold-perf status, top-process sampling, '
               'stopped-build exclusion, runnable compiler lifetime, no-FPS quiet jobs, graceful shutdown, and '
               'non-speed capacity config')
