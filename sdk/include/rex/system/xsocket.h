@@ -207,6 +207,11 @@ bool TitleAddress(uint32_t* ip);
 // The address is this console's own (LAN or public), or a console on its LAN (same subnet).
 bool IsSelf(uint32_t ip);
 bool OnLan(uint32_t ip);
+// Real XNet hands titles a secure stand-in for each peer (an IN_ADDR whose first byte is 0) from XNetXnAddrToInAddr
+// and as the source of the peer's datagrams; Halo 3 ignores a peer address without it. Host byte order; any other
+// address passes through unchanged, and both are identities while online play is on.
+uint32_t SecureAddress(uint32_t ip);
+uint32_t PeerAddress(uint32_t ip);
 // Titles bind fixed ports below 1024 (BO2: 1000 and 1001), which Horizon refuses to unprivileged processes. Such a
 // port moves up by net_system_port_offset on every peer, in binds, destinations and reported sources alike. With
 // REX_INSTANCE set, instance i adds i * net_instance_port_stride, so copies on one machine never collide (the System
