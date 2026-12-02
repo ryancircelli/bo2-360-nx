@@ -141,11 +141,10 @@ FREEZE_HEAVY_COMMAND = re.compile(r'(pack_app|package\.sh|make_game_app|build_ap
 # With ~17 agents working, their tool shells, scripts and builds put 5-9 cores of outside load on a solo speed run.
 # During a measured run (and its quiet gate) we SIGSTOP: every agent tool shell and everything below it, processes
 # started from /tmp/bo2 or bo2-360-nx*, buildq trees, and Spotlight workers. Never: the agent CLIs themselves, Paseo,
-# runq daemons / job wrappers, the game under test, the daemon's own ancestors. Hard limit SOLO_FREEZE_MAX_S, then
-# everything is resumed and not frozen again; a watchdog (`runq _freeze-watchdog`) resumes it if the daemon dies.
-SOLO_FREEZE_MAX_S = 420
+# runq daemons / job wrappers, the game under test, the daemon's own ancestors. Keep the freeze for the full measured
+# job; the job timeout bounds it and completion releases it. A watchdog resumes it if the daemon dies.
 SOLO_FREEZE_RESCAN_S = 2.0
-SOLO_WATCHDOG_GRACE_S = 300   # the watchdog's own backstop for ALL frozen pids = limit + this
+SOLO_WATCHDOG_GRACE_S = 300   # the watchdog's own backstop for ALL frozen pids = job timeout + this
 AGENT_SHELL_ROOT = re.compile(r'shell-snapshots/snapshot-')
 AGENT_CLIS = {'claude', 'codex', 'kimi', 'opencode', 'gemini'}
 AGENT_SHELLS = {'zsh', 'bash', 'sh'}
@@ -1660,6 +1659,10 @@ def buildq_command_allowed(solo_quiet_active):
     return not solo_quiet_active
 
 
+def job_timeout_s(job):
+    return max(1.0, float(job.get('timeout_s') or 1800))
+
+
 def pause_end(c):
     """config.json "paused_until" -> epoch or None. "YYYY-MM-DD HH:MM" is absolute; a bare "HH:MM" means the first such
     time after config.json was written, so "07:00" set at 23:00 holds the queue overnight (the daemon pins it)."""
@@ -2122,10 +2125,11 @@ class Daemon:
                             except (ProcessLookupError, PermissionError):
                                 pass
                     self.log(f'froze {len(agent_pids)} agent/tool process(es) for {job["id"]} '
-                             f'(max {SOLO_FREEZE_MAX_S} s)')
-                agent_deadline = time.time() + SOLO_FREEZE_MAX_S
-                # the watchdog covers every pid this run froze (builds too) and outlives the daemon
-                write_agent_freeze(job['id'], quiet_pids, 0, agent_deadline + SOLO_WATCHDOG_GRACE_S)
+                             f'(through job completion; timeout {job_timeout_s(job):.0f} s)')
+                watchdog_deadline = (time.time() + float(self.c.get('quiet_wait_cap_s', QUIET_GATE_CAP_S)) +
+                                     job_timeout_s(job) + SOLO_WATCHDOG_GRACE_S)
+                # Before the run wrapper exists, allow for its bounded quiet gate plus the job timeout.
+                write_agent_freeze(job['id'], quiet_pids, 0, watchdog_deadline)
                 subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'runq'), '_freeze-watchdog',
                                   agent_freeze_file(job['id']), str(os.getpid())], start_new_session=True,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2158,6 +2162,8 @@ class Daemon:
             if not job.get('quiet_machine'):
                 cmd = [sys.executable, '-I', os.path.join(HERE, 'runq'), '_perf-wait', '--'] + cmd
         start = time.time()
+        if job.get('quiet_machine'):
+            agent_deadline = start + job_timeout_s(job)
         la = loadavg()
         rec = {'id': job['id'], 'pid': None, 'slot': slot, 'started': now_s(), 'load_start': la,
                'cmd': cmd, 'games_start': len(self.fg_jobs()) + 1 + len(self.outside)}
@@ -2408,21 +2414,11 @@ class Daemon:
                 pass
 
     def agent_freeze_tick(self, j):
-        """Keep the agent freeze current for a measured run: freeze new tool shells / scripts / builds every
-        SOLO_FREEZE_RESCAN_S, and resume everything at the deadline (not refrozen)."""
+        """Keep new agent tools frozen through the measured job; reaping the finished job releases them."""
         dl = j.get('agent_deadline')
         if not dl:
             return
         jid = j['job']['id']
-        if time.time() > dl:
-            if j.get('agent_frozen'):
-                freeze_stall_log(jid, j['agent_frozen'])
-                cont_pids(j['agent_frozen'])
-                self.log(f'agent freeze for {jid} ended at its {SOLO_FREEZE_MAX_S} s limit: resumed {len(j["agent_frozen"])}')
-                j['agent_frozen'] = []
-                j['comp_only'] = True  # compilers stay frozen to the end of the run: they ruined a 12 min measured run
-            if not j.get('comp_only'):
-                return
         if time.monotonic() - j.get('agent_scan', 0.0) < SOLO_FREEZE_RESCAN_S:
             return
         j['agent_scan'] = time.monotonic()
@@ -2430,9 +2426,6 @@ class Daemon:
         game = process_descendants(PROCESS_SNAPSHOT, j['proc'].pid)
         new = [pid for pid in solo_freeze_targets(PROCESS_SNAPSHOT, self.protected_pids | {os.getpid()}, game,
                                                   j['job'].get('out', ''), _FREEZE_CPU_PREV)]
-        if j.get('comp_only'):
-            bp = {p['pid']: p for p in PROCESS_SNAPSHOT}
-            new = [x for x in new if is_compiler_process(bp[x])]
         bg = j.setdefault('bg_pids', [])
         nbg = [p['pid'] for p in PROCESS_SNAPSHOT if DEMOTE_EXE.match(p['exe']) and p['pid'] not in bg
                and p['pid'] not in game and p['pid'] not in self.protected_pids]
@@ -2449,9 +2442,8 @@ class Daemon:
                 os.kill(pid, signal.SIGSTOP)
             except (ProcessLookupError, PermissionError):
                 pass
-        if new or nbg or len(qp) != j.get('agent_file_n') or j.get('comp_only'):
-            # comp_only: rolling deadline so the watchdog outlives dl+grace while compilers stay frozen
-            wd = time.time() + SOLO_WATCHDOG_GRACE_S if j.get('comp_only') else dl + SOLO_WATCHDOG_GRACE_S
+        if new or nbg or len(qp) != j.get('agent_file_n'):
+            wd = dl + SOLO_WATCHDOG_GRACE_S
             write_agent_freeze(jid, qp, j['proc'].pid, wd, bg)
             j['agent_file_n'] = len(qp)
             j['agent_new_total'] = j.get('agent_new_total', 0) + len(new)
@@ -2720,7 +2712,7 @@ class Daemon:
                 j['next_sample'] = t + 1
                 self.sample(j, t)
             code = j['proc'].poll()
-            to = j['job'].get('timeout_s') or 1800
+            to = job_timeout_s(j['job'])
             if code is None:
                 if os.path.exists(os.path.join(D['running'], jid + '.cancel')):
                     self.kill_job(j, 'cancelled')
@@ -2755,6 +2747,7 @@ class Daemon:
             finally:
                 freeze_stall_log(jid, j.get('agent_frozen', []))
                 self.resume_builds(j.get('quiet_pids', []))
+                set_background(j.get('bg_pids', []), False)
                 try:
                     os.unlink(agent_freeze_file(jid))
                 except OSError:
@@ -2888,6 +2881,18 @@ class Daemon:
                                             'load_start': rec.get('load_start'), 'killing': 0.0,
                                             'games_start': rec.get('games_start'), 'adopted': True,
                                             'quiet_pids': rec.get('quiet_pids', [])}
+                    if job.get('quiet_machine'):
+                        freeze = rjson(agent_freeze_file(job['id'])) or {}
+                        deadline = st + job_timeout_s(job)
+                        bg = freeze.get('bg', [])
+                        self.jobs[job['id']].update(agent_deadline=deadline, agent_frozen=[], bg_pids=bg,
+                                                    agent_file_n=len(rec.get('quiet_pids', [])))
+                        write_agent_freeze(job['id'], rec.get('quiet_pids', []), rec['pid'],
+                                           deadline + SOLO_WATCHDOG_GRACE_S, bg)
+                        subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'runq'), '_freeze-watchdog',
+                                          agent_freeze_file(job['id']), str(os.getpid())], start_new_session=True,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self.log(f'adopted agent freeze for {job["id"]} through its timeout')
                     if not is_solo(job) and (is_live_session_job(job) or is_lane_est(estimate_s(job, history_wall()), self.c)):
                         self.jobs[job['id']]['lane'] = True   # a restart must not turn a lane job back into a window-blocker
                     lp = rjson(os.path.join(D['running'], job['id'] + '.lanestop'))
