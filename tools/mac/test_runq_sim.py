@@ -380,6 +380,21 @@ class Sim(unittest.TestCase):
         self.run_until(d, lambda: self.state_of(perf) == 'done', 1800, what='perf job runs beside a live session')
         self.run_until(d, lambda: all(self.state_of(i) == 'done' for i in ords), 3600, what='ordinary jobs drain')
 
+    def test_paused_live_job_owns_detached_game_by_output_path(self):
+        d = self.daemon()
+        jid = self.submit(secs=99999, name='paused-open-game')
+        d.tick()
+        job = d.jobs[jid]
+        job['lane_pids'] = [job['proc'].pid]
+        game_pid = FAKE_PID0 + 900
+        game = {'pid': game_pid, 'ppid': 1, 'exe': 'fallout3', 'state': 'T', 'elapsed_s': 1200.0,
+                'command': os.path.join(job['job']['out'], 'app', 'fallout3.app', 'Contents', 'MacOS', 'fallout3')}
+        with patch.object(q, 'PROCESS_SNAPSHOT', [game]), patch.object(q, 'pid_has_mute_env', return_value=True), \
+             patch.object(q.os, 'kill') as kill:
+            d.kill_orphan_games()
+        kill.assert_not_called()
+        self.assertFalse(any('orphan test game' in msg for _, msg in self.log))
+
     def test_fresh_daemon_skips_idle_ordinary_window_without_history(self):
         self.write_config(dict(ord_window_s=60, ord_min_s=60, long_job_s=0))
         # The ordinary job's estimate exceeds the window plus grace. Both jobs run briefly in the fake process table.

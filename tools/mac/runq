@@ -313,12 +313,25 @@ def stop_game_overflow(jobs, procs, cap, external=0, kill=os.kill):
     return stopped
 
 
-def orphan_games(procs, live_roots, has_mute_env, min_age_s=ORPHAN_GAME_MIN_AGE_S):
-    """pids of test games (REX_AUDIO_MUTE=true, so never the owner's) no live job owns. live_roots = pids of running job wrappers."""
+def orphan_games(procs, live_roots, has_mute_env, min_age_s=ORPHAN_GAME_MIN_AGE_S, live_job_paths=()):
+    """Pids of test games no live job owns. Protect descendants and games launched from a live job's output tree.
+
+    A gate can launch its game in a detached process after the lane pause snapshot; that game may no longer have
+    the wrapper in its ppid chain. Its app path still identifies its owner, including while the job is SIGSTOPped.
+    """
     owned = set()
     for r in live_roots:
         owned |= process_descendants(procs, r)
-    return [p['pid'] for p in procs if is_game_proc(p) and p['pid'] not in owned and p['elapsed_s'] >= min_age_s
+    roots = tuple(os.path.normpath(os.path.abspath(x)).rstrip(os.sep) for x in live_job_paths if x)
+    def has_live_job_owner(p):
+        if p['pid'] in owned:
+            return True
+        cmd = p.get('command', '')
+        return any(root in cmd and (cmd[cmd.find(root) + len(root):].startswith(os.sep) or
+                                    cmd[cmd.find(root) + len(root):].startswith((' ', '\t', '"', "'")) or
+                                    cmd[cmd.find(root) + len(root):] == '')
+                   for root in roots)
+    return [p['pid'] for p in procs if is_game_proc(p) and not has_live_job_owner(p) and p['elapsed_s'] >= min_age_s
             and not p['state'].startswith('Z') and has_mute_env(p['pid'])]
 
 
@@ -2929,7 +2942,8 @@ class Daemon:
         if time.time() - getattr(self, 'orphan_scan', 0.0) < 30:
             return
         self.orphan_scan = time.time()
-        orph = orphan_games(PROCESS_SNAPSHOT or [], [j['proc'].pid for j in self.jobs.values()], pid_has_mute_env)
+        orph = orphan_games(PROCESS_SNAPSHOT or [], [j['proc'].pid for j in self.jobs.values()], pid_has_mute_env,
+                            live_job_paths=[j['job'].get('out') for j in self.jobs.values()])
         for pid in orph:
             sig = signal.SIGKILL if pid in getattr(self, 'orphan_termed', set()) else signal.SIGTERM
             self.log(f'orphan test game pid {pid} (no live job): {"KILL" if sig == signal.SIGKILL else "TERM"} {by_pid_cmd(pid)}')
