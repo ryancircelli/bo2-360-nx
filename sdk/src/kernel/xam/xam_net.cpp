@@ -39,7 +39,6 @@
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/string.h>
-#include <rex/system/format.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/online_link.h>
 #include <rex/system/xevent.h>
@@ -708,8 +707,8 @@ void NetDll_XNetInAddrToString_entry(u32 caller, u32 in_addr, mapped_string stri
 }
 
 // This converts a XNet address to an IN_ADDR. The IN_ADDR is used for
-// subsequent socket calls (like a handle to a XNet address). System link: the peer's own LAN address (ina), which
-// the title then sends to directly. 0 = done.
+// subsequent socket calls (like a handle to a XNet address). System link: the secure stand-in of the peer's LAN
+// address (ina; SecureAddress), which sends map back. 0 = done.
 // Online play: this console's own XNADDR carries its public address, which it reaches at its LAN address.
 u32 NetDll_XNetXnAddrToInAddr_entry(u32 caller, ppc_ptr_t<XNADDR> xn_addr, mapped_void xid,
                                     mapped_void in_addr) {
@@ -729,6 +728,10 @@ u32 NetDll_XNetXnAddrToInAddr_entry(u32 caller, ppc_ptr_t<XNADDR> xn_addr, mappe
   if (public_ip && ip == public_ip && system_link::LanAddress(&lan_ip)) {
     for (int i = 0; i < 4; ++i) out[i] = uint8_t(lan_ip >> (24 - 8 * i));
   }
+  if (!public_ip) {
+    const uint32_t secure = system_link::SecureAddress(uint32_t(out[0]) << 24 | out[1] << 16 | out[2] << 8 | out[3]);
+    for (int i = 0; i < 4; ++i) out[i] = uint8_t(secure >> (24 - 8 * i));
+  }
   if (public_ip && REXCVAR_GET(net_online_trace)) {
     static std::atomic<int> logged{0};
     if (logged.fetch_add(1, std::memory_order_relaxed) < 40) {
@@ -747,7 +750,7 @@ u32 NetDll_XNetInAddrToXnAddr_entry(u32 caller, u32 in_addr, ppc_ptr_t<XNADDR> x
   if (!xn_addr) return 0;
   uint32_t title_ip = 0;
   const bool lan = system_link::TitleAddress(&title_ip);
-  uint32_t ip = in_addr;
+  uint32_t ip = system_link::PeerAddress(in_addr);
   uint8_t* out = reinterpret_cast<uint8_t*>(xn_addr.host_address());
   if (ip == INADDR_LOOPBACK || ip == 0xFFFFFFFFu || ip == 0 || system_link::IsSelf(ip)) {
     ip = lan ? title_ip : INADDR_LOOPBACK;
@@ -1475,16 +1478,16 @@ REX_EXPORT(__imp__NetDll_XNetQosGetListenStats, rex::kernel::xam::NetDll_XNetQos
 // fast, with no listen data: System Link peers are on the LAN or another copy on this Mac. A stub left *ppxnqos unset
 // and never signalled the event, so Gears' joiner sat on Loading after picking the host's match.
 REX_HOOK_RAW(__imp__NetDll_XNetQosLookup) {
-  rex::system::format::StackArgList args(ctx, base, 1);
-  const uint32_t cxna = args.get32();
-  for (int i = 0; i < 3; ++i) args.get32();  // apxna, apxnkid, apxnkey
-  const uint32_t cina = args.get32();
-  for (int i = 0; i < 2; ++i) args.get32();  // aina, adwServiceId
-  const uint32_t probes = args.get32();
-  args.get32();  // dwBitsPerSec
-  args.get32();  // dwFlags
-  const uint32_t event_handle = args.get32();
-  const uint32_t ppxnqos = args.get32();
+  // Stack arguments are 32-bit words at the start of each 8-byte slot (the titles' stubs store them with stw), not
+  // the doubleword StackArgList reads: its low half put ppxnqos on a return address and Halo 3 crashed writing it.
+  auto stack_arg = [&](uint32_t k) {
+    return uint32_t(*REX_KERNEL_MEMORY()->TranslateVirtual<rex::be<uint32_t>*>(ctx.r1.u32 + 0x54 + k * 8));
+  };
+  const uint32_t cxna = ctx.r4.u32;
+  const uint32_t cina = ctx.r8.u32;
+  const uint32_t probes = stack_arg(0);
+  const uint32_t event_handle = stack_arg(3);
+  const uint32_t ppxnqos = stack_arg(4);
   using rex::kernel::xam::XNQOS;
   using rex::kernel::xam::XNQOSINFO;
   const uint32_t n = std::min<uint32_t>(cxna + cina, 64);

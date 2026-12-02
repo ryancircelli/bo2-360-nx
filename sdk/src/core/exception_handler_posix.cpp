@@ -30,6 +30,11 @@
 #include <rex/platform.h>
 
 #include <ucontext.h>
+#if REX_PLATFORM_MAC
+#include <execinfo.h>
+#include <unistd.h>
+#include <cstdio>
+#endif
 
 namespace rex::arch {
 
@@ -447,6 +452,18 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
     previous->sa_handler(signal_number);
     return;
   }
+#if REX_PLATFORM_MAC && REX_ARCH_ARM64
+  // The process dies here; crash reports are not always written for test copies, so leave the site in stderr.
+  if (signal_number != SIGILL) {
+    char line[160];
+    const int n = snprintf(line, sizeof(line), "unhandled signal %d at %p: pc %llx lr %llx\n", signal_number,
+                           signal_info->si_addr, (unsigned long long)thread_context.pc,
+                           (unsigned long long)thread_context.x[30]);
+    write(2, line, size_t(n));
+    void* frames[48];
+    backtrace_symbols_fd(frames, backtrace(frames, 48), 2);
+  }
+#endif
   struct sigaction action = *previous;
   // Ignoring a synchronous fault cannot make forward progress.
   if (action.sa_handler == SIG_IGN) {

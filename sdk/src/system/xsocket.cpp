@@ -191,6 +191,21 @@ bool OnLan(uint32_t ip) {
   return LanAddress(&lan, &mask) && mask && (ip & mask) == (lan & mask);
 }
 
+// A stand-in keeps the peer's low 3 bytes: local copies are 127.0.1.x and a LAN shares its first byte.
+// shortcut: a LAN whose peers differ in the first byte (mask shorter than /8) is not mapped back; fine for real LANs.
+uint32_t SecureAddress(uint32_t ip) {
+  if (online::PublicAddress()) return ip;
+  const bool peer = rex::InstanceEnv() ? ip >= 0x7F000101u && ip <= 0x7F000110u : ip != 0xFFFFFFFFu && OnLan(ip);
+  return peer && (ip & 0x00FFFFFFu) ? ip & 0x00FFFFFFu : ip;
+}
+
+uint32_t PeerAddress(uint32_t ip) {
+  if (!ip || (ip >> 24) || online::PublicAddress()) return ip;
+  uint32_t lan = 0;
+  if (rex::InstanceEnv()) return 0x7F000000u | ip;
+  return LanAddress(&lan) ? (lan & 0xFF000000u) | ip : ip;
+}
+
 uint16_t HostPortFor(uint16_t guest_port, int instance) {
   return instance_ports::Host(guest_port, instance, REXCVAR_GET(net_system_port_offset),
                               REXCVAR_GET(net_instance_port_stride));
@@ -1179,6 +1194,7 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
     in.sin_family = AF_INET;
     std::memcpy(&in.sin_port, name->sa_data, 2);      // guest bytes are network order already
     std::memcpy(&in.sin_addr, name->sa_data + 2, 4);
+    in.sin_addr.s_addr = htonl(system_link::PeerAddress(ntohl(in.sin_addr.s_addr)));
     const uint16_t guest_port = ntohs(in.sin_port);
     const int target = LocalInstance(ntohl(in.sin_addr.s_addr));
     if (target >= 0 && instance_ports::Moved(guest_port)) {
@@ -1394,7 +1410,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
       system_link::GuestPort(ntohs(nfrom.sin_port), &instance);
       if (instance >= 0) reported = 0x7F000101u + uint32_t(instance);
     }
-    from->sin_addr = reported;  // BE <- BE
+    from->sin_addr = ret > 0 && !internet ? system_link::SecureAddress(reported) : reported;  // BE <- BE
     if (ret > 0) {
       system_link::TraceReceive(reported, from->sin_port, ret);
       system_link::TracePayload("received", from->sin_port, buf, ret);
@@ -1444,7 +1460,7 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
   sockaddr_in nto;
   std::memset(&nto, 0, sizeof(nto));
   if (to) {
-    uint32_t address = to->sin_addr;
+    uint32_t address = system_link::PeerAddress(to->sin_addr);
     // A title may broadcast through a socket it never gave SO_BROADCAST (BO2 answers a System Link search that way);
     // the Xbox let it, Windows and BSD sockets refuse the send.
     if (IsBroadcast(address) && !broadcast_native_) {
