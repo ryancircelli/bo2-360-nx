@@ -10980,6 +10980,8 @@ void MetalCommandProcessor::SyncGpuOutputToGuest(bool discard) {
   if (!discard) {
     EndRenderEncoder(RenderEncoderEndReason::kResolveNeedsBoundary);
     FlushCommandBufferAndWait(5000000000ULL, "read-watch savepoint");
+    // The copy below takes ranges up to the completed submission, which completion handlers advance after the wait.
+    DrainForCheckpoint();
   }
   auto lock = rex::thread::global_critical_region::AcquireDirect();
   if (!discard) {
