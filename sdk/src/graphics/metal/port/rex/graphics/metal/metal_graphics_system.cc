@@ -215,6 +215,16 @@ void MetalGraphicsSystem::StartPhaseLockedVblankWorker() {
         int64_t last_frame_time = int64_t(chrono::Clock::QueryGuestTickCount());
         const char* trace_env = MetalDebugEnv("VSYNC_LOCK_TRACE");  // getenv-ok: once per worker
         const bool trace = trace_env && *trace_env && std::strcmp(trace_env, "0") != 0;
+        // Frame lock: guest time stops at base + step until the guest's next frame, so vblanks on guest time stop
+        // too, and the game's next frame waits for one (Forza renders only after its vblank counter moved). Their
+        // phase against the frame never drifts (every frame is a whole number of vblanks): a launch that starts at
+        // a bad phase ran the game loop and the GPU in turn, ~25 fps instead of ~50, for the whole run. Under the
+        // lock vblanks keep wall time instead, as on the console and as without the lock.
+        const double guest_ticks_per_mach = double(guest_tick_frequency) * 1e-9 * double(tb.numer) / double(tb.denom);
+        const auto vblank_now = [&]() {
+          return chrono::Clock::frame_locked() ? int64_t(double(mach_absolute_time()) * guest_ticks_per_mach)
+                                               : int64_t(chrono::Clock::QueryGuestTickCount());
+        };
         while (vsync_worker_running_) {
           const bool vsync = REXCVAR_GET(vsync);
           const double scalar = chrono::Clock::guest_time_scalar();
@@ -226,7 +236,7 @@ void MetalGraphicsSystem::StartPhaseLockedVblankWorker() {
             last_frame_time += int64_t(std::llround(double(correction_ns) * 1e-9 * ticks_per_second));
           }
           const int64_t interval_ticks = vsync ? vsync_interval_ticks : no_vsync_interval_ticks;
-          int64_t current_time = int64_t(chrono::Clock::QueryGuestTickCount());
+          int64_t current_time = vblank_now();
           // The guest clock moved under the schedule (a save point load restores it): start again from now
           // rather than stall until it catches up or fire every vblank of the gap at once.
           if (current_time < last_frame_time || current_time - last_frame_time > int64_t(ticks_per_second)) {
@@ -249,7 +259,7 @@ void MetalGraphicsSystem::StartPhaseLockedVblankWorker() {
             rex::thread::Sleep(std::chrono::milliseconds(1));
             continue;
           }
-          current_time = int64_t(chrono::Clock::QueryGuestTickCount());
+          current_time = vblank_now();
           double wait_s = double(last_frame_time + interval_ticks - current_time) / ticks_per_second;
           wait_s = std::clamp(wait_s, 0.0, 0.020);  // re-check the cvar / scalar at least every 20 ms
           if (wait_s > 0) {
