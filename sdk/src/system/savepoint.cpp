@@ -4,6 +4,7 @@
  */
 
 #include <rex/system/savepoint.h>
+#include <rex/memory/utils.h>
 #include <rex/system/bench.h>
 
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -213,6 +215,36 @@ bool CollectRegions(memory::BaseHeap* heap, uint32_t space, const uint8_t* memba
     if ((info.state & memory::kMemoryAllocationCommit) &&
         info.protect != memory::kMemoryProtectNoAccess && info.region_size) {
       out.push_back({space, uint32_t(addr), size, info.protect, {membase + addr, membase + addr + size}});
+    } else if (space == 0 && (info.state & memory::kMemoryAllocationReserve) && info.region_size &&
+               heap->page_size() >= rex::memory::page_size()) {
+      // Decommitted pages of a heap whose pages are at least a host page are never host-protected
+      // (BaseHeap::Decommit only edits the table), so the live game still reads their bytes and a
+      // recommit hands them back unchanged (Fallout 3 does both). Saved as space 2: non-zero pages only.
+      const uint32_t ps = heap->page_size();
+      for (uint32_t o = 0; o < size;) {
+        // Never-committed reservations are host no-access; only read what the host lets the game read.
+        auto readable = [&](uint32_t at) {
+          mach_vm_address_t a = mach_vm_address_t(membase + addr + at);
+          mach_vm_size_t len = 0;
+          vm_region_basic_info_data_64_t vi{};
+          mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+          mach_port_t obj = MACH_PORT_NULL;
+          if (mach_vm_region(mach_task_self(), &a, &len, VM_REGION_BASIC_INFO_64,
+                             reinterpret_cast<vm_region_info_t>(&vi), &cnt, &obj) != KERN_SUCCESS)
+            return false;
+          return a <= mach_vm_address_t(membase + addr + at) && (vi.protection & VM_PROT_READ);
+        };
+        auto nonzero = [&](uint32_t at) {
+          if (!readable(at)) return false;
+          const uint8_t* p = membase + addr + at;
+          return !(p[0] == 0 && std::memcmp(p, p + 1, ps - 1) == 0);
+        };
+        if (!nonzero(o)) { o += ps; continue; }
+        uint32_t e = o + ps;
+        while (e < size && nonzero(e)) e += ps;
+        out.push_back({2, uint32_t(addr) + o, e - o, 0, {membase + addr + o, membase + addr + e}});
+        o = e;
+      }
     }
     addr += size;
   }
@@ -735,7 +767,13 @@ SavepointStats RewindToInProcessSavepoint() {
   uint32_t recommitted = 0, recommit_failed = 0;
   for (auto& r : g_snap.regions) {
     if (!restore_memory) break;
-    uint8_t* base = r.space == 0 ? mem->virtual_membase() : mem->physical_membase();
+    uint8_t* base = r.space != 1 ? mem->virtual_membase() : mem->physical_membase();
+    if (r.space == 2) {  // reserved, not committed: host bytes only, the page table stays as rewound
+      rex::memory::Protect(base + r.base, r.size, rex::memory::PageAccess::kReadWrite, nullptr);
+      std::memcpy(base + r.base, r.data.data(), r.size);
+      st.bytes += r.size;
+      continue;
+    }
     // Pages committed at capture may have been decommitted since, or are read-only now (XEX image
     // pages, write-watched pages). Walk the range run by run and make every run committed + writable,
     // memcpy, then put the captured protection back.
@@ -793,7 +831,7 @@ SavepointStats RewindToInProcessSavepoint() {
     // Check that every captured byte really is back after the heap and graphics rewinds ran.
     uint64_t bad_pages = 0; uint32_t bad_regions = 0;
     for (auto& r : g_snap.regions) {
-      uint8_t* base = r.space ? mem->physical_membase() : mem->virtual_membase();
+      uint8_t* base = r.space == 1 ? mem->physical_membase() : mem->virtual_membase();
       uint32_t bad = 0, first = 0;
       for (uint32_t off = 0; off < r.size; off += 4096) {
         uint32_t len = std::min<uint32_t>(4096, r.size - off);

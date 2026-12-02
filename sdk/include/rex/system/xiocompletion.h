@@ -37,6 +37,9 @@ class XIOCompletion : public XObject {
   // Returns true if the wait ended because a notification was received.
   bool WaitForNotification(uint64_t wait_ticks, IONotification* notify);
 
+  bool Save(stream::ByteStream* stream) override;
+  static object_ref<XIOCompletion> Restore(KernelState* kernel_state, stream::ByteStream* stream);
+
   // Savepoint rewind: the queue and its semaphore count are host-side, outside guest memory.
   struct QueueRewindState {
     std::queue<IONotification> notifications;

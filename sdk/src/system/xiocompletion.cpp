@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <rex/stream.h>
 #include <rex/system/xiocompletion.h>
 
 namespace rex::system {
@@ -41,6 +42,30 @@ bool XIOCompletion::WaitForNotification(uint64_t wait_ticks, IONotification* not
   }
 
   return false;
+}
+
+// The semaphore count always equals the queue length (one Release per push), so only the queue is kept.
+bool XIOCompletion::Save(stream::ByteStream* stream) {
+  if (!SaveObject(stream)) return false;
+  std::lock_guard<std::mutex> lock(notification_lock_);
+  auto q = notifications_;
+  stream->Write<uint32_t>(uint32_t(q.size()));
+  for (; !q.empty(); q.pop()) stream->Write(&q.front(), sizeof(IONotification));
+  return true;
+}
+
+object_ref<XIOCompletion> XIOCompletion::Restore(KernelState* kernel_state, stream::ByteStream* stream) {
+  auto io = new XIOCompletion(nullptr);
+  io->kernel_state_ = kernel_state;
+  if (!io->RestoreObject(stream)) return nullptr;
+  uint32_t n = stream->Read<uint32_t>();
+  for (uint32_t i = 0; i < n; ++i) {
+    IONotification note;
+    stream->Read(&note, sizeof note);
+    io->notifications_.push(note);
+  }
+  io->notification_semaphore_ = rex::thread::Semaphore::Create(n, kMaxNotifications);
+  return object_ref<XIOCompletion>(io);
 }
 
 }  // namespace rex::system
