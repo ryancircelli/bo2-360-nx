@@ -26,12 +26,12 @@ using namespace rex;
 TEST_CASE("XNet IN_ADDR formatting preserves the console byte order", "[kernel][network]") {
   std::array<char, 16> text{};
   rex::kernel::xam::NetDll_XNetInAddrToString_entry(
-      1, 0xC0A80102, mapped_string::from_host(text.data()), text.size());
+      1, 0xC0A80102, mapped_string(text.data(), 0), text.size());
   CHECK(std::strcmp(text.data(), "192.168.1.2") == 0);
 
   std::array<char, 5> short_text{};
   rex::kernel::xam::NetDll_XNetInAddrToString_entry(
-      1, 0xC0A80102, mapped_string::from_host(short_text.data()), short_text.size());
+      1, 0xC0A80102, mapped_string(short_text.data(), 0), short_text.size());
   CHECK(short_text.back() == '\0');
 }
 
