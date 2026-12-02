@@ -52,7 +52,7 @@ result.json records the slot count, solo, and the games running during the job (
 games_max, full_speed = no other game at any sample), so a 3-game run is never read as a full-speed one.
 """
 import traceback
-import errno, fcntl, json, os, re, resource, select, shlex, shutil, signal, subprocess, sys, tempfile, time
+import errno, fcntl, functools, json, os, re, resource, select, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 SPOOL = os.path.expanduser(os.environ.get('RUNQ_SPOOL', '~/Games/Xbox360/bo2-build/runq'))
 D = {k: os.path.join(SPOOL, k) for k in ('queue', 'running', 'done', 'jobs', 'builds', 'bin', 'remote')}
@@ -86,7 +86,7 @@ def wanted_power_mode(running_jobs):
 def read_power_mode():
     """The mode macOS is really in for the current power source (0 automatic, 1 low, 2 high), or None."""
     try:
-        out = subprocess.run(['/usr/bin/pmset', '-g'], capture_output=True, text=True, timeout=5).stdout
+        out = run_tool(['/usr/bin/pmset', '-g'], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r'^\s*powermode\s+(\d)', out, re.M)
@@ -267,7 +267,7 @@ def orphan_games(procs, live_roots, has_mute_env, min_age_s=ORPHAN_GAME_MIN_AGE_
 
 def pid_has_mute_env(pid):
     try:
-        out = subprocess.run(['ps', '-E', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, timeout=10).stdout
+        out = run_tool(['ps', '-E', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return False
     return 'REX_AUDIO_MUTE=true' in out
@@ -783,7 +783,7 @@ def read_gauges():
     """One snapshot of slow-moving machine state: thermal, memory pressure, swap, paging, GPU utilisation."""
     def sh(cmd, timeout=5):
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+            return run_tool(cmd, capture_output=True, text=True, timeout=timeout).stdout
         except (OSError, subprocess.SubprocessError):
             return ''
     g = {}
@@ -902,7 +902,7 @@ def power_source():
             # system_profiler sometimes omits the wattage on a connected adapter (seen 2026-11-12 22:21: a valid
             # 94 W run was marked invalid as 0 W). pmset reads the same adapter directly.
             try:
-                q = subprocess.run(['/usr/bin/pmset', '-g', 'ac'], capture_output=True, text=True, timeout=5)
+                q = run_tool(['/usr/bin/pmset', '-g', 'ac'], capture_output=True, text=True, timeout=5)
                 m = re.search(r'Wattage\s*=\s*(\d+)\s*W', q.stdout)
                 if m:
                     watts = int(m.group(1))
@@ -983,15 +983,34 @@ def alive(pid):
         return True
 
 
+TOOL_CPU_S = [0.0]   # CPU of the daemon's own short-lived helpers (ps, sysctl, vm_stat ...); the meter must not call it outside load
+
+
+def run_tool(*a, **k):
+    """subprocess.run that books the helper's CPU in TOOL_CPU_S (RUSAGE_CHILDREN delta; the daemon is single-threaded)."""
+    b = resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        return subprocess.run(*a, **k)
+    finally:
+        e = resource.getrusage(resource.RUSAGE_CHILDREN)
+        TOOL_CPU_S[0] += (e.ru_utime - b.ru_utime) + (e.ru_stime - b.ru_stime)
+
+
+@functools.lru_cache(maxsize=16384)
+def _shlex_argv(command):
+    # shlex was ~55% of the daemon's CPU: ~1000 ps rows re-split on every call, and the rows barely change between calls
+    try:
+        return tuple(shlex.split(command))
+    except ValueError:
+        return tuple(command.split())
+
+
 def is_compiler_process(proc):
     if COMPILERS.match(proc.get('exe', '')):
         return True
     if proc.get('exe') != 'xcrun':
         return False
-    try:
-        argv = shlex.split(proc.get('command', ''))
-    except ValueError:
-        argv = proc.get('command', '').split()
+    argv = _shlex_argv(proc.get('command', ''))
     return any(COMPILERS.match(os.path.basename(arg)) for arg in argv[1:])
 
 
@@ -999,7 +1018,7 @@ def compiler_processes():
     """Return compiler/build process identities from full argv, not truncated ps comm names."""
     global PROCESS_SNAPSHOT
     try:
-        out = subprocess.run(['ps', '-axo', 'pid=,ppid=,stat=,etime=,time=,args='], capture_output=True, text=True,
+        out = run_tool(['ps', '-axo', 'pid=,ppid=,stat=,etime=,time=,args='], capture_output=True, text=True,
                              timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1012,10 +1031,7 @@ def compiler_processes():
         state = m.group(3)
         elapsed_s, cpu_s = parse_ps_cpu_time(m.group(4)), parse_ps_cpu_time(m.group(5))
         command = m.group(6).strip()
-        try:
-            argv = shlex.split(command)
-        except ValueError:
-            argv = command.split()
+        argv = _shlex_argv(command)
         if not argv:
             continue
         bundle = re.match(r'^(.*?\.app/Contents/MacOS/\S+)', command)   # a space in 'BO2 Fix2.app' must not truncate the name
@@ -1271,7 +1287,7 @@ def process_cwds(pids):
     if not pids:
         return {}
     try:
-        out = subprocess.run(['/usr/sbin/lsof', '-a', '-p', ','.join(map(str, pids)), '-d', 'cwd', '-Fpn'],
+        out = run_tool(['/usr/sbin/lsof', '-a', '-p', ','.join(map(str, pids)), '-d', 'cwd', '-Fpn'],
                              capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -1512,7 +1528,7 @@ def perf_build_gate():
 def process_tree(pid):
     """Return a live PID and its descendants (buildq records can predate child_pid support)."""
     try:
-        out = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
+        out = run_tool(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return [pid] if alive(pid) else []
     children = {}
@@ -1535,7 +1551,7 @@ def process_ancestors(pid=None):
     """Return a PID and its live ancestors; quiet-mode build suspension must never stop them."""
     pid = os.getpid() if pid is None else int(pid)
     try:
-        rows = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True,
+        rows = run_tool(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True,
                               timeout=10, check=True).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return {pid}
@@ -1558,7 +1574,7 @@ def process_ancestors(pid=None):
 def games_outside(own_pgids):
     """bo2zm processes that are not in one of runq's job process groups (someone booted the game by hand)."""
     try:
-        out = subprocess.run(['ps', '-axo', 'pid=,pgid=,comm='], capture_output=True, text=True, timeout=10).stdout
+        out = run_tool(['ps', '-axo', 'pid=,pgid=,comm='], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     found = []
@@ -2263,6 +2279,7 @@ class Daemon:
             exe_cpu_deltas(m['prev'], PROCESS_SNAPSHOT)
         cur = host_cpu_ticks()
         dt = now - m['t']
+        tool, m['tool'] = TOOL_CPU_S[0] - m.get('tool', TOOL_CPU_S[0]), TOOL_CPU_S[0]
         busy = busy_cores(m['ticks'], cur, dt)
         m['ticks'], m['t'] = cur, now
         if now - m['gauge_t'] >= 10:
@@ -2299,7 +2316,7 @@ class Daemon:
             m['prev'].pop(pid, None)
         # the snapshot can lag the host ticks either way: let a tick go negative so the catch-up tick gives CPU back,
         # but never let the running outside total drop below 0
-        rest = busy - (game_cpu + own + demoted) / dt
+        rest = busy - (game_cpu + own + demoted + tool) / dt
         m['cum'] = m.get('cum', 0.0) + rest * dt
         if m['cum'] < 0:
             rest -= m['cum'] / dt
@@ -2393,7 +2410,7 @@ class Daemon:
             return
         j['guard_next'] = t + (1 if t - j['start'] < 30 else 5)
         try:
-            r = subprocess.run([os.path.join(HERE, 'winguard'), ','.join(map(str, process_tree(j['proc'].pid)))],
+            r = run_tool([os.path.join(HERE, 'winguard'), ','.join(map(str, process_tree(j['proc'].pid)))],
                                capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return   # fail open: a missing helper must not kill measured runs
@@ -4545,7 +4562,7 @@ def ccache_repoint(cmd, rec, env):
     def log(msg):
         with open(CCACHE_REPOINT_LOG, 'a') as f:
             f.write(f'{time.strftime("%F %T")} {bdir} {msg}\n')
-    ps = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
+    ps = run_tool(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
     busy = [l for l in ps if bdir in l and re.search(r'(^|/)(clang(\+\+)?|ninja|cc1|ld|metal\w*)$', l.split(None, 2)[1] if len(l.split(None, 2)) > 1 else '')
             and l.split()[0] != str(os.getpid())]
     if busy:

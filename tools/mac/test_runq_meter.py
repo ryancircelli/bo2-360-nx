@@ -41,6 +41,27 @@ class Meter(unittest.TestCase):
         s = self.run_ticks(snaps, [2.0] * 5)
         self.assertAlmostEqual(s['outside_cpu_s'], 10, delta=0.1)
 
+    def test_daemon_helper_cpu_not_outside(self):
+        # ps/sysctl children of the daemon die between snapshots; their rusage (run_tool) is not outside load
+        snaps = [[P(1, 0, 0)]] * 6
+        cpu = iter(range(0, 100))
+        orig = q.TOOL_CPU_S[0]
+        def ticks_with_tool():
+            q.TOOL_CPU_S[0] += 0.5
+        with patch.object(q, 'process_descendants', lambda *a: set()):
+            d = object.__new__(q.Daemon); d.c = {}; d.protected_pids = set(); d.log = lambda *a: None
+            j = {'proc': type('X', (), {'pid': 1})(), 'job': {'id': 'x'}}
+            clock = iter(range(0, 1000)); busy = iter([None] + [0.5] * 5)
+            with patch.object(q.time, 'monotonic', lambda: float(next(clock))), patch.object(q, 'host_cpu_ticks', lambda: 0), \
+                    patch.object(q, 'busy_cores', lambda a, b, dt: next(busy)), patch.object(q, 'read_gauges', lambda: {}), \
+                    patch.object(q, 'is_freezable_heavy', lambda p: False):
+                for s in snaps:
+                    q.PROCESS_SNAPSHOT = s
+                    ticks_with_tool()
+                    d.meter_tick(j)
+            self.assertAlmostEqual(j['meter']['obj'].summary()['outside_cpu_s'], 0, delta=0.1)
+        q.TOOL_CPU_S[0] = orig
+
     def test_bundle_name(self):
         cmd = '/x/BO2 Fix2.app/Contents/MacOS/bo2zm --arg'
         with patch.object(q.subprocess, 'run', lambda *a, **k: type('R', (), {'stdout': f'  5 1 S 1:00 0:01.00 {cmd}\n'})()):
