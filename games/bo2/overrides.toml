@@ -1,8 +1,3 @@
-# Keep native audio/cull/entity dot helpers bit-identical to generated code. v0.11's fast
-# simde_mm_dp_ps path rounds differently from Xenon vmsum4fp128.
-[vector_math]
-vmsum4fp128 = "exact"
-
 # ============================================================================
 #  BO2 Zombies (TU18 default_mp.xex) - manual declarations for the codegen
 #
@@ -69,6 +64,11 @@ ctr_as_local = true
 non_volatile_as_local = true
 # This optimizer only exists in the fork's code generator. v0.11 keeps these scratch vectors context-backed, which
 # is correct and portable; omit the fork-only tuning key so the external package builds with the clean SDK.
+
+# Keep native audio/cull/entity dot helpers bit-identical to generated code. v0.11's fast
+# simde_mm_dp_ps path rounds differently from Xenon vmsum4fp128.
+[vector_math]
+vmsum4fp128 = "exact"
 
 [functions]
 
