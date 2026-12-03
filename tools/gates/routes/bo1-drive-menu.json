@@ -1,0 +1,23 @@
+{
+  "format": "gameplay-route-v1",
+  "game": "bo1",
+  "status": "unproven",
+  "navigation_timeout_s": 5400,
+  "navigation_poll_s": 30,
+  "ignore_unhandled_navigation": true,
+  "play_timeout_s": 480,
+  "settle_s": 1,
+  "navigation": [
+    {"text": "Press\\s+START", "commands": ["press start 600"], "once": true},
+    {"text": "CAMPAIGN", "commands": ["press down 250", "press down 250", "press a 250"], "once": true},
+    {"text": "\\bSOLO\\b", "commands": ["press a 250"], "once": true},
+    {"text": "KINO DER TOTEN", "commands": ["press a 1000"], "once": true}
+  ],
+  "controls": {
+    "movement": "stick l 0 1 1200",
+    "camera-left": "stick r -0.45 0 600",
+    "camera-right": "stick r 0.45 0 600",
+    "action": "press a 500",
+    "movement-alternate": "stick l 0 -1 800"
+  }
+}

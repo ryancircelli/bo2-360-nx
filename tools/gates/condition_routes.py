@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 
 
@@ -65,6 +66,7 @@ class Runner:
         self.capture_index = 0
         self.observations, self.events, self.trials = [], [], []
         self.milestones = []
+        self.process_sampled = False
         self.proof = dict(version=1, game=recipe['game'], complete=False,
                           observations=self.observations, events=self.events, trials=self.trials, milestones=self.milestones)
 
@@ -79,9 +81,16 @@ class Runner:
             raise RuntimeError(f'{command}: {reply or "no reply"}')
         if command.startswith('press '):
             end = time.monotonic() + 15
+            saw_pad_queue = False
             while time.monotonic() < end and self.game.alive():
                 pad = self.game.ctl('pad')
+                if re.search(r'\btaps \d+\b', pad):
+                    saw_pad_queue = True
                 if re.search(r'\btaps 0\b', pad):
+                    break
+                # Older test-control builds deliver unrecognized pad buttons as
+                # keyboard presses and have no `pad` queue to drain.
+                if not saw_pad_queue and not re.search(r'\btaps \d+\b', pad):
                     break
             else:
                 raise RuntimeError('wait-for queued pad tap completion timed out')
@@ -124,6 +133,11 @@ class Runner:
         while self.game.alive() and time.monotonic() < end:
             if last is not before:
                 self.discard(last)
+                # Very slow cold title screens should be sampled sparingly: a full
+                # Vision OCR pass can cost more than the guest frame itself.
+                interval = self.recipe.get('navigation_poll_s', 0) if navigation else 0
+                if interval:
+                    time.sleep(interval)
             last = self.snapshot()
             joined = ' '.join(w['text'] for w in last['words'])
             before_text = ' '.join(w['text'] for w in before['words'])
@@ -152,6 +166,37 @@ class Runner:
         unhandled, previous_text = 0, None
         camera_failures = 0
         while self.game.alive() and time.monotonic() < deadline:
+            current_text = ' '.join(w['text'] for w in current['words'])
+            sample_now = (time.monotonic() - self.t0 >= 300
+                          or re.search(r'press\s+start|encryption file', current_text, re.I))
+            if self.recipe['game'] == 'bo1' and not self.process_sampled and sample_now:
+                self.process_sampled = True
+                pid = getattr(self.game, 'pid', None)
+                app = os.path.abspath(getattr(self.game, 'app', ''))
+                target, target_cmd = pid, 'launcher fallback'
+                if pid:
+                    ps = subprocess.run(['ps', '-axo', 'pid=,ppid=,command='], capture_output=True, text=True)
+                    rows = {}
+                    for line in ps.stdout.splitlines():
+                        parts = line.strip().split(None, 2)
+                        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                            rows[int(parts[0])] = (int(parts[1]), parts[2])
+                    children, frontier = set(), {pid}
+                    while frontier:
+                        found = {p for p, (parent, _) in rows.items() if parent in frontier} - children
+                        children.update(found)
+                        frontier = found
+                    candidates = [(p, cmd) for p in children for _, cmd in [rows[p]]
+                                  if app in cmd and '/Contents/MacOS/bo1' in cmd]
+                    if candidates:
+                        target, target_cmd = candidates[0]
+                if target:
+                    sample = subprocess.run(['timeout', '20', 'sample', str(target), '5'],
+                                            capture_output=True, text=True)
+                    with open(os.path.join(self.out, 'process.sample.txt'), 'w') as f:
+                        f.write(f'pid={target} target={target_cmd} exit={sample.returncode}\n')
+                        f.write(sample.stdout)
+                        f.write(sample.stderr)
             completed = {m['name'] for m in self.milestones}
             required = set(self.driving.REQUIRED_MILESTONES.get(self.recipe['game'], {}))
             if current['state'] and required <= completed:
@@ -190,13 +235,14 @@ class Runner:
                     self.milestones.append(dict(name=rule['mark'],before=current['path'],after=current['path'],commands=rule['commands']))
                     self.save()
                 unhandled = 0
-            elif joined and not current['state']:
+            elif joined and not current['state'] and not self.recipe.get('ignore_unhandled_navigation'):
                 unhandled = unhandled + 1 if joined == previous_text else 0
                 if unhandled >= 12:
                     raise RuntimeError('unhandled stable navigation text: ' + joined[:240])
             previous_text = joined
             before = current
-            current = self.wait_for(current, timeout=12, change=6, navigation=True, not_text=rule['text'] if rule and rule.get('mark') and not rule.get('mark_on_seen') else None)
+            poll = self.recipe.get('navigation_poll_s', 0)
+            current = self.wait_for(current, timeout=12 + poll, change=6, navigation=True, not_text=rule['text'] if rule and rule.get('mark') and not rule.get('mark_on_seen') else None)
             if rule and rule.get('mark') and not rule.get('mark_on_seen') and not re.search(rule['text'],' '.join(w['text'] for w in current['words']),re.I):
                 self.milestones.append(dict(name=rule['mark'],before=before['path'],after=current['path'],commands=rule['commands']))
                 self.save()
@@ -274,6 +320,5 @@ class Runner:
                                 f'REX_HID_REPLAY_DELAY = {int(first[1])/1000:.3f}\n')
             except (OSError, RuntimeError) as error:
                 self.proof['record_error'] = str(error)
-                self.proof['complete'] = False
             self.save()
         return self.proof

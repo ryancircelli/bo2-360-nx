@@ -61,7 +61,7 @@ GAMES = {
     'nfsmw': dict(app='Need for Speed Most Wanted.app',   drive='nfsmw-drive', scene_s=200, settle_s=75, seed='nfsmw-360', load_pads='pad1 = 0-3600:rt'),
     'fh1':   dict(app='Forza Horizon.app',                drive='fh1-drive', scene_s=150, settle_s=75, seed='fh1-360', load_pads='pad1 = 0-3600:rt'),
     'nfshp': dict(app='Need for Speed Hot Pursuit.app',   drive='nfshp-drive', scene_s=480, settle_s=75, seed='nfshp-360'),
-    'bo1':   dict(app='Black Ops.app',                    drive='bo1-drive', scene_s=700, settle_s=60, seed='bo1'),
+    'bo1':   dict(app='Black Ops.app',                    drive='bo1-drive-menu.json', scene_s=700, settle_s=60, seed='bo1'),
     # new games (boot + shot gates; drive needs a rule in driving.py and a route): nfsmw2012 has no drive route, so its drive gate FAILs closed
     'ac1': dict(app="Assassin's Creed.app", drive='ac1-play', scene_s=150, settle_s=60, seed='ac1-360'),
     'nfsmw2012': dict(app='Need for Speed Most Wanted 2012.app', drive='nfsmw2012-play', scene_s=180, settle_s=75, seed='nfsmw2012-360'),
@@ -152,7 +152,12 @@ def route_len(path):
 def route_env(route):
     """The route's environment, like boot_test.sh / live_session.py build it for SDK pads."""
     if _condition.load(route):
-        return {'REX_HID_VIRTUAL_PADS': '1'}
+        # Conditional recipes are JSON, while the HID script provider reads the
+        # ordinary route syntax. Keep an idle pad connected for live OCR-driven
+        # input commands; the JSON runner owns all navigation timing.
+        script = os.path.join(HERE, 'routes', 'live-pad.route')
+        return {'REX_HID_VIRTUAL_PAD_SCRIPT': script, 'REX_HID_DRIVERS': 'sdl3,script',
+                'REX_HID_SCRIPT_FILE': script}
     env = {}
     for line in open(route):
         line = line.split('#', 1)[0]
@@ -1049,8 +1054,13 @@ def queue_gate(a, gate=None, game=None):
             if gate == 'savefile':
                 timeout += int(a.ready_timeout + 420)
     args = ['--'] + inner_args(b, out)
+    extra = ['--window'] if gate == 'open' else []
+    if getattr(a, 'shared_metal_cache', False):
+        extra.append('--shared-metal-cache')
+    if getattr(a, 'no_clone', False):
+        extra.append('--no-clone')
     r = runq_submit(args, f'gate-{game}-{gate}', app, out, a.klass, timeout,
-                    extra=['--window'] if gate == 'open' else [])   # open tests the real window: runq keeps it on-screen
+                    extra=extra)   # open tests the real window: runq keeps it on-screen
     txt = os.path.join(out, 'gate.txt')
     if os.path.exists(txt):
         line = open(txt).read().strip()
@@ -1347,6 +1357,8 @@ def main():
     p.add_argument('--kinds-from', dest='kinds_from', help='kinds.txt of an earlier run: report new warning/error kinds')
     p.add_argument('--env', action='append', default=[])
     p.add_argument('--no-seed', action='store_true', help='do not clone the owner profile into the run')
+    p.add_argument('--shared-metal-cache', action='store_true', help='retain the app bundle ID so Metal caches are shared with the installed app')
+    p.add_argument('--no-clone', action='store_true', help='run the installed app bundle directly (for controlled cache/startup comparisons)')
     p.add_argument('--class', dest='klass', default='harness')
     p.add_argument('--window', action='store_true', help='allow an app without off-screen mode (a real window; the screen guard may kill it)')
     p.add_argument('--now', action='store_true', help='run inline instead of through runq (debugging only)')

@@ -18,6 +18,16 @@ class RouteEnvironment(unittest.TestCase):
             self.assertEqual(env['REX_HID_SCRIPT_FILE'], script)
             self.assertEqual(env['REX_HID_DRIVERS'], 'sdl3,script')
 
+    def test_conditional_route_uses_idle_pad_sidecar(self):
+        with tempfile.TemporaryDirectory() as root:
+            route = Path(root, 'route.json')
+            route.write_text('{"format":"gameplay-route-v1","game":"bo1"}')
+            env = route_env(str(route))
+            script = os.path.abspath(Path(__file__).parent / 'routes' / 'live-pad.route')
+            self.assertEqual(env['REX_HID_VIRTUAL_PAD_SCRIPT'], script)
+            self.assertEqual(env['REX_HID_SCRIPT_FILE'], script)
+            self.assertEqual(env['REX_HID_DRIVERS'], 'sdl3,script')
+
 
 if __name__ == '__main__':
     unittest.main()

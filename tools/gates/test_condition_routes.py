@@ -147,7 +147,9 @@ class ConditionRoutes(unittest.TestCase):
         for game in driving.NEW_GAMES:
             path=HERE/'routes'/(game+'-play.route')
             self.assertEqual(routes.load(path)['game'],game)
-            self.assertEqual(gate.route_env(path),{'REX_HID_VIRTUAL_PADS':'1'})
+            env = gate.route_env(path)
+            self.assertEqual(env['REX_HID_SCRIPT_FILE'], str(HERE / 'routes' / 'live-pad.route'))
+            self.assertEqual(env['REX_HID_DRIVERS'], 'sdl3,script')
             self.assertGreaterEqual(gate.route_len(path), 120)
 
     def test_gears_reload_picks_continue_on_the_screens_the_recogniser_really_reads(self):
