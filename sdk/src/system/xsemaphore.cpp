@@ -53,16 +53,17 @@ bool XSemaphore::Save(stream::ByteStream* stream) {
   }
 
   // Get the free number of slots from the semaphore.
-  uint32_t free_count = 0;
-  while (rex::thread::Wait(semaphore_.get(), false, std::chrono::milliseconds(0)) ==
-         rex::thread::WaitResult::kSuccess) {
-    free_count++;
+  // Read the count without draining it: a semaphore with a huge count (Hot Pursuit) took minutes to drain
+  // one wait at a time. Release one to learn the previous count, then take that one back; a failed Release
+  // means the semaphore is already at its maximum.
+  uint32_t free_count = maximum_count_;
+  int32_t previous_count = 0;
+  if (semaphore_->Release(1, &previous_count)) {
+    free_count = uint32_t(previous_count);
+    rex::thread::Wait(semaphore_.get(), false, std::chrono::milliseconds(0));
   }
 
   REXSYS_DEBUG("XSemaphore {:08X} (count {}/{})", handle(), free_count, maximum_count_);
-
-  // Restore the semaphore back to its previous count.
-  semaphore_->Release(free_count, nullptr);
 
   stream->Write(maximum_count_);
   stream->Write(free_count);
