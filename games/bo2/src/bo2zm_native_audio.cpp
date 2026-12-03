@@ -816,9 +816,8 @@ Regions RegionsBiquadNative(const PPCContext& ctx, uint8_t*) {
   return rg;
 }
 
-// vmsum4fp128 with the console's arithmetic (bo2zm::vmx::Dot4: double products, guest order (0+2)+(1+3), one narrowing,
-// overflow to QNaN, denormal inputs flushed). These F4 vectors keep guest word k in lane k, VmxDot wants guest word k
-// in lane 3-k (the generated code's layout), so both are reversed first.
+// vmsum4fp128 with the engine VmxDot ARM arithmetic. Native F4 vectors keep guest word k in lane k;
+// the generated code layout consumed by VmxDot keeps guest word k in lane 3-k, so reverse both inputs.
 inline F4 Dot(F4 c, F4 s) {
   const V a = simde_mm_shuffle_ps(c, c, 0x1B);
   const V b = simde_mm_shuffle_ps(s, s, 0x1B);
