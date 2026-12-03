@@ -1,3 +1,8 @@
+# Keep native audio/cull/entity dot helpers bit-identical to generated code. v0.11's fast
+# simde_mm_dp_ps path rounds differently from Xenon vmsum4fp128.
+[vector_math]
+vmsum4fp128 = "exact"
+
 # ============================================================================
 #  BO2 Zombies (TU18 default_mp.xex) - manual declarations for the codegen
 #

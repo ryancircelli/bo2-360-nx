@@ -816,8 +816,8 @@ Regions RegionsBiquadNative(const PPCContext& ctx, uint8_t*) {
   return rg;
 }
 
-// vmsum4fp128 with the engine VmxDot ARM arithmetic. Native F4 vectors keep guest word k in lane k;
-// the generated code layout consumed by VmxDot keeps guest word k in lane 3-k, so reverse both inputs.
+// Native F4 vectors keep guest word k in lane k; the generated VMX vector layout keeps guest word k
+// in lane 3-k, so reverse both inputs before the bit-exact engine helper.
 inline F4 Dot(F4 c, F4 s) {
   const V a = simde_mm_shuffle_ps(c, c, 0x1B);
   const V b = simde_mm_shuffle_ps(s, s, 0x1B);
