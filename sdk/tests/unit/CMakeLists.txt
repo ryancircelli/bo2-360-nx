@@ -376,3 +376,10 @@ target_include_directories(instance_ports_tests PRIVATE ${PROJECT_SOURCE_DIR}/in
 target_link_libraries(instance_ports_tests PRIVATE Catch2::Catch2WithMain)
 add_test(NAME instance_ports_tests COMMAND instance_ports_tests)
 
+add_executable(xsocket_options_tests system/xsocket_options_test.cpp)
+target_include_directories(xsocket_options_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(xsocket_options_tests PRIVATE rexruntime Catch2::Catch2WithMain)
+set_target_properties(xsocket_options_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>)
+add_test(NAME xsocket_options_tests COMMAND xsocket_options_tests)
+

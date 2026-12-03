@@ -46,6 +46,7 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -1112,19 +1113,56 @@ static void MapSocketOption(uint32_t level, uint32_t optname, int* native_level,
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t* optlen) {
   int native_level, native_optname;
   MapSocketOption(level, optname, &native_level, &native_optname);
+  const bool socket_level = level == 0xFFFF;
+  const bool is_linger = socket_level && optname == 0x0080;
+  const bool is_timeout = socket_level && (optname == 0x1005 || optname == 0x1006);
+  if ((is_linger || is_timeout) && *optlen < sizeof(uint32_t)) return X_STATUS_UNSUCCESSFUL;
+  size_t native_capacity = std::max<size_t>(*optlen, sizeof(struct linger));
+#if !defined(_WIN32)
+  native_capacity = std::max(native_capacity, sizeof(timeval));
+#endif
+  std::vector<uint8_t> native_value(native_capacity);
   socklen_t len = socklen_t(*optlen);
-  int ret = getsockopt(native_handle_, native_level, native_optname, (char*)optval_ptr, &len);
+  if (is_linger) len = sizeof(struct linger);
+#if !defined(_WIN32)
+  if (is_timeout) len = sizeof(timeval);
+#endif
+  int ret = getsockopt(native_handle_, native_level, native_optname, (char*)native_value.data(), &len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
+  if (is_linger && len >= sizeof(struct linger) && *optlen >= 4) {
+    // Winsock's linger is two big-endian 16-bit fields; BSD uses two host-endian ints.
+    struct linger linger_value{};
+    std::memcpy(&linger_value, native_value.data(), sizeof(linger_value));
+    const uint16_t on = uint16_t(linger_value.l_onoff);
+    const uint16_t seconds = uint16_t(linger_value.l_linger);
+    const uint32_t guest_linger = rex::byte_swap((uint32_t(on) << 16) | seconds);
+    std::memcpy(optval_ptr, &guest_linger, sizeof(guest_linger));
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+  // Winsock timeouts are a big-endian DWORD in milliseconds; BSD sockets use timeval.
+#if !defined(_WIN32)
+  if (is_timeout && len >= sizeof(timeval) && *optlen >= 4) {
+    struct timeval timeout{};
+    std::memcpy(&timeout, native_value.data(), sizeof(timeout));
+    const uint32_t milliseconds = uint32_t(timeout.tv_sec) * 1000u + uint32_t(timeout.tv_usec) / 1000u;
+    const uint32_t guest_value = rex::byte_swap(milliseconds);
+    std::memcpy(optval_ptr, &guest_value, sizeof(guest_value));
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+#endif
   *optlen = uint32_t(len);
-  // The guest reads the value big-endian. Every option set or read by the games is a 32-bit int
-  // (SO_ERROR, SO_TYPE, SO_RCVBUF...); other sizes (SO_LINGER) are left as the host wrote them.
+  // Socket option scalars are 32-bit big-endian values in guest memory.
   if (len == 4) {
     uint32_t v;
-    std::memcpy(&v, optval_ptr, 4);
+    std::memcpy(&v, native_value.data(), 4);
     v = rex::byte_swap(v);
     std::memcpy(optval_ptr, &v, 4);
+  } else {
+    std::memcpy(optval_ptr, native_value.data(), len);
   }
   return X_STATUS_SUCCESS;
 }
@@ -1132,7 +1170,10 @@ X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
 X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
   if (REXCVAR_GET(net_system_link_trace)) {
     uint32_t value = 0;
-    if (optval_ptr && optlen >= 4) std::memcpy(&value, optval_ptr, 4);
+    if (optval_ptr && optlen >= 4) {
+      std::memcpy(&value, optval_ptr, 4);
+      if (optlen == 4) value = rex::byte_swap(value);
+    }
     REXSYS_INFO("[system link] setsockopt on socket {:X} (bound port {}): level {:X} option {:X} length {} value {:08X}",
                 uint64_t(native_handle_), bound_port_, level, optname, optlen, value);
   }
@@ -1144,7 +1185,46 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
 
   int native_level, native_optname;
   MapSocketOption(level, optname, &native_level, &native_optname);
-  int ret = setsockopt(native_handle_, native_level, native_optname, (char*)optval_ptr, optlen);
+  std::array<uint8_t, 32> native_value{};
+  const void* value = optval_ptr;
+  socklen_t native_len = socklen_t(optlen);
+  const bool socket_level = level == 0xFFFF;
+  if (optval_ptr && optlen == 4 && !(socket_level &&
+      (optname == 0x0080 || optname == 0x1005 || optname == 0x1006))) {
+    uint32_t scalar;
+    std::memcpy(&scalar, optval_ptr, sizeof(scalar));
+    scalar = rex::byte_swap(scalar);
+    std::memcpy(native_value.data(), &scalar, sizeof(scalar));
+    value = native_value.data();
+  }
+  if (optval_ptr && optlen == 4 && socket_level && optname == 0x0080) {
+    uint32_t guest_linger;
+    std::memcpy(&guest_linger, optval_ptr, sizeof(guest_linger));
+    guest_linger = rex::byte_swap(guest_linger);
+    struct linger native_linger{};
+    native_linger.l_onoff = int((guest_linger >> 16) & 0xFFFF);
+    native_linger.l_linger = int(guest_linger & 0xFFFF);
+    std::memcpy(native_value.data(), &native_linger, sizeof(native_linger));
+    value = native_value.data();
+    native_len = sizeof(native_linger);
+  }
+  if (optval_ptr && optlen == 4 && socket_level && (optname == 0x1005 || optname == 0x1006)) {
+    uint32_t milliseconds;
+    std::memcpy(&milliseconds, optval_ptr, sizeof(milliseconds));
+    milliseconds = rex::byte_swap(milliseconds);
+#if defined(_WIN32)
+    std::memcpy(native_value.data(), &milliseconds, sizeof(milliseconds));
+    native_len = sizeof(milliseconds);
+#else
+    struct timeval timeout{};
+    timeout.tv_sec = milliseconds / 1000;
+    timeout.tv_usec = (milliseconds % 1000) * 1000;
+    std::memcpy(native_value.data(), &timeout, sizeof(timeout));
+    native_len = sizeof(timeout);
+#endif
+    value = native_value.data();
+  }
+  int ret = setsockopt(native_handle_, native_level, native_optname, (const char*)value, native_len);
   if (ret < 0) {
     // TODO: WSAGetLastError()
     return X_STATUS_UNSUCCESSFUL;
@@ -1154,7 +1234,7 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
   // Winsock SO_REUSEADDR lets a second UDP socket share the port (Gears binds its System Link port twice); BSD and
   // Linux need SO_REUSEPORT on both sockets for that.
   if (level == 0xFFFF && optname == 0x0004 && optlen >= 4) {
-    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, (char*)optval_ptr, optlen);
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, (const char*)value, native_len);
   }
 #endif
 
