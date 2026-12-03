@@ -577,6 +577,21 @@ class Sim(unittest.TestCase):
         self.run_until(d, lambda: all(self.state_of(i) == 'done' for i in ords), 900, what='Mac jobs run past a laptop job')
         self.assertGreater(d.cap_now()[0], 0, d.cap_now())
 
+    def test_power_mode_hands_off_only_while_no_job_runs(self):
+        self.write_config({'power_mode_hands_off': True})
+        d = self.daemon()
+        with patch.object(q, 'read_power_mode', return_value=1), patch.object(q, 'set_power_mode') as set_mode:
+            d.tick()
+            set_mode.assert_not_called()  # preserve the owner's Low Power setting while idle
+
+            job = self.submit(secs=20)
+            d.tick()
+            self.assertEqual(self.state_of(job), 'running')
+            set_mode.assert_not_called()  # launch occurs after this tick's idle power decision
+
+            d.tick()
+            set_mode.assert_called_once_with(2)  # hands-off applies only while the queue is idle
+
     # (d) build cap 0 with nothing running: a perf job that cannot start must not hold the builds at 0
     def test_held_perf_job_does_not_zero_build_cap(self):
         self.power.update(watts=30)                            # adapter too weak: the perf job is held

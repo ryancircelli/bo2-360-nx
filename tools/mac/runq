@@ -48,6 +48,8 @@ Spool: ~/Games/Xbox360/bo2-build/runq/{queue,running,done,jobs,builds,bin}; conf
 idle_cap (16), run_cap (12), game_cap (4). A single detached daemon (lock file daemon.lock) runs at most `slots` jobs at normal
 priority and charges each job at least one game slot against `game_cap`. `--games N` reserves N slots before launch;
 otherwise live game processes are charged as they appear. Processes that push observed usage over `game_cap` are SIGSTOPped.
+`paused_until` holds the queue through the given local time. `power_mode_hands_off` (default false) leaves the current
+macOS power mode unchanged while no runq job is running, so the owner can manage it manually.
 Jobs run in class order with owner turns (see submit), enforce timeouts, kill only their own children (each job's own process
 group), and hold back build tokens while a game runs. Any runq/buildq command starts it when it is not running.
 result.json records the slot count, solo, and the games running during the job (conditions.games_start / games_mean /
@@ -2978,6 +2980,9 @@ class Daemon:
         set_aging(self.c)
         self.reap()
         want_mode = wanted_power_mode([v['job'] for v in self.jobs.values()])
+        if self.c.get('power_mode_hands_off') and not self.jobs:
+            want_mode = None  # owner is using the Mac: leave his power mode alone while nothing runs
+            self.power_mode = None
         # check the real mode every 15 s: someone (or macOS on a power-source change) may have changed it under us
         if time.time() - getattr(self, 'power_checked', 0) >= 15:
             self.power_checked = time.time()
