@@ -11,7 +11,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HOME/Games/Launchers/Split Screen.app}"
 # Games whose System Link works between copies on this Mac (two copies proven in one lobby).
-GAMES='{"BO2 Zombies", "Halo 3"}'  # add Gears of War once two copies share a lobby
+GAMES='{"BO2 Zombies", "Halo 3", "Gears of War"}'
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/main.applescript" <<EOF
 on run
