@@ -387,6 +387,7 @@ int main(int argc, char **argv) {
         g_argv[g_argc] = NULL;
     }
     unlink(relaunch);
+    { char m[200]; if (WIFSIGNALED(st)) snprintf(m, sizeof m, "game process ended: signal %d", WTERMSIG(st)); else snprintf(m, sizeof m, "game process ended: exit status %d", WEXITSTATUS(st)); log_line(logs, m); }
     if (WIFSIGNALED(st)) {
         char m[300]; snprintf(m, sizeof m, "The game stopped with signal %d. The log is in %s.", WTERMSIG(st), logs);
         fprintf(stderr, "%s: %s\n", g_exe, m);
