@@ -14,6 +14,9 @@ static bool Handle(rex::arch::Exception* ex, void*) {
 static bool Decline(rex::arch::Exception*, void*) { return false; }
 static void Prior(int) { _exit(42); }
 int main() {
+  char dir[] = "/tmp/ehp-fault-XXXXXX";
+  if (!mkdtemp(dir)) return 2;
+  setenv("REX_FAULT_LOG_DIR", dir, 1);
   for (int mode=0;mode<4;++mode) {
     pid_t pid=fork();
     if (!pid) {
@@ -30,4 +33,14 @@ int main() {
     printf("mode %d status %d %s\n",mode,status,ok?"PASS":"FAIL");
     if (!ok) return 1;
   }
+  {  // mode 0 died of an unresolved fault: its line must be in fault.log
+    char path[256], buf[512] = {};
+    snprintf(path, sizeof path, "%s/fault.log", dir);
+    FILE* f = fopen(path, "r");
+    const bool ok = f && fread(buf, 1, sizeof buf - 1, f) > 0 && strstr(buf, "[fault] unhandled SIG");
+    printf("fault.log %s: %s\n", ok ? "PASS" : "FAIL", ok ? buf : "missing");
+    if (f) fclose(f);
+    if (!ok) return 1;
+  }
+  return 0;
 }
