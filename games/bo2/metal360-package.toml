@@ -28,6 +28,8 @@ gpu_plugin = "metal"
 # From game.toml [defaults] (the fork's own build reads that file instead).
 [runtime.cvars]
 offline_user_count = 4
+# Split Screen / 8 Players: each copy (REX_INSTANCE) takes up to 4 of the machine's pads.
+instance_pads = 4
 
 # From game.toml [renderer.settings].
 [runtime.renderer]

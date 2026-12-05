@@ -67,8 +67,8 @@ std::optional<int> Bo2InstanceCount() {
   const std::string text(value);
   int count = 0;
   const auto result = std::from_chars(text.data(), text.data() + text.size(), count);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || count < 2 || count > 4) {
-    throw std::runtime_error("REX_INSTANCE_COUNT (or BO2_INSTANCE_COUNT) must be an integer from 2 to 4");
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || count < 2 || count > 8) {
+    throw std::runtime_error("REX_INSTANCE_COUNT (or BO2_INSTANCE_COUNT) must be an integer from 2 to 8");
   }
   return count;
 }
