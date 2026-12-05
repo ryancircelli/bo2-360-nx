@@ -477,6 +477,11 @@ def process_descendants(processes, root):
     return seen
 
 
+def job_process_pids(processes, root):
+    """Job descendants plus reparented processes still in the job's inherited process group."""
+    return process_descendants(processes, root) | {p['pid'] for p in processes if p.get('pgid') == root}
+
+
 def exe_cpu_deltas(prev, processes, exclude=()):
     """{exe: CPU-seconds used since the previous snapshot} for processes outside `exclude` (pid set); `prev` ({pid: cpu_s})
     is updated in place. Processes that started and ended between snapshots are not seen (the host tick total is)."""
@@ -582,6 +587,19 @@ def proc_work_counters(pid):
                 'puser_ms': r.ri_user_ptime * ns / 1e6, 'psys_ms': r.ri_system_ptime * ns / 1e6,
                 'instr': r.ri_instructions, 'cycles': r.ri_cycles,
                 'pinstr': r.ri_pinstructions, 'pcycles': r.ri_pcycles, 'runnable_ms': r.ri_runnable_time * ns / 1e6}
+    except Exception:
+        return None
+
+
+def proc_child_cpu_s(pid):
+    """Cumulative CPU seconds of waited-for children (including children gone between process snapshots)."""
+    try:
+        import ctypes
+        R = _rusage_struct()
+        r = R()
+        if _libc().proc_pid_rusage(int(pid), 6, ctypes.byref(r)) != 0:
+            return None
+        return (r.ri_child_user_time + r.ri_child_system_time) * MACH_NUM / MACH_DEN / 1e9
     except Exception:
         return None
 
@@ -1088,25 +1106,25 @@ def compiler_processes():
     """Return compiler/build process identities from full argv, not truncated ps comm names."""
     global PROCESS_SNAPSHOT
     try:
-        out = run_tool(['ps', '-axo', 'pid=,ppid=,stat=,etime=,time=,args='], capture_output=True, text=True,
+        out = run_tool(['ps', '-axo', 'pid=,ppid=,pgid=,stat=,etime=,time=,args='], capture_output=True, text=True,
                              timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     found, all_processes = [], []
     for line in out.splitlines():
-        m = re.match(r'^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$', line)
+        m = re.match(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$', line)
         if not m:
             continue
-        pid, ppid = int(m.group(1)), int(m.group(2))
-        state = m.group(3)
-        elapsed_s, cpu_s = parse_ps_cpu_time(m.group(4)), parse_ps_cpu_time(m.group(5))
-        command = m.group(6).strip()
+        pid, ppid, pgid = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        state = m.group(4)
+        elapsed_s, cpu_s = parse_ps_cpu_time(m.group(5)), parse_ps_cpu_time(m.group(6))
+        command = m.group(7).strip()
         argv = _shlex_argv(command)
         if not argv:
             continue
         bundle = re.match(r'^(.*?\.app/Contents/MacOS/\S+)', command)   # a space in 'BO2 Fix2.app' must not truncate the name
         exe = os.path.basename(bundle.group(1) if bundle else argv[0])
-        proc = {'pid': pid, 'ppid': ppid, 'state': state, 'exe': exe, 'cpu_s': cpu_s, 'elapsed_s': elapsed_s,
+        proc = {'pid': pid, 'ppid': ppid, 'pgid': pgid, 'state': state, 'exe': exe, 'cpu_s': cpu_s, 'elapsed_s': elapsed_s,
                 'command': command[:1000]}
         all_processes.append(proc)
         if is_compiler_process(proc):
@@ -2368,9 +2386,19 @@ class Daemon:
         now = time.monotonic()
         m = j.get('meter')
         if m is None:
+            game = job_process_pids(PROCESS_SNAPSHOT or [], j['proc'].pid)
+            child_prev, child_seen = {}, {}
+            for p in PROCESS_SNAPSHOT or []:
+                if p['pid'] in game:
+                    child_seen[p['pid']] = {'ppid': p['ppid'], 'cpu_s': max(0.0, float(p['cpu_s'])),
+                                            'pending': str(p.get('state', '')).startswith('Z')}
+                    child_cpu = proc_child_cpu_s(p['pid'])
+                    if child_cpu is not None:
+                        child_prev[p['pid']] = child_cpu
             m = j['meter'] = {'obj': ContentionMeter(float(self.c.get('quiet_outside_max_cores', QUIET_OUTSIDE_MAX_CORES))),
                               'ticks': host_cpu_ticks(), 't': now, 'prev': {}, 'gauges': [], 'gauge_t': 0.0,
-                              'frozen': [], 'adopted': bool(j.get('adopted'))}
+                              'frozen': [], 'adopted': bool(j.get('adopted')),
+                              'child_rusage_prev': child_prev, 'child_seen': child_seen}
             exe_cpu_deltas(m['prev'], PROCESS_SNAPSHOT)
         cur = host_cpu_ticks()
         dt = now - m['t']
@@ -2382,7 +2410,7 @@ class Daemon:
             m['gauges'].append((now, read_gauges()))
         if busy is None or dt <= 0.2:
             return
-        game = process_descendants(PROCESS_SNAPSHOT, j['proc'].pid)
+        game = job_process_pids(PROCESS_SNAPSHOT, j['proc'].pid)
         game_cpu = own = demoted = 0.0
         bgset = set(j.get('bg_pids') or [])
         names, deltas, live = {}, {}, set()
@@ -2407,6 +2435,56 @@ class Daemon:
                 demoted += d
             else:
                 names[p['exe']] = names.get(p['exe'], 0.0) + d
+        # Keep visible process-group/descendant CPU attributed even if it is reparented during a toolchain launch.
+        # Record observed child CPU so the same work is not counted again once the parent reaps that child.
+        child_seen = m.setdefault('child_seen', {})
+        for p in PROCESS_SNAPSHOT:
+            pid = p['pid']
+            if pid not in game:
+                continue
+            rec = child_seen.get(pid)
+            if rec is None or rec.get('ppid') != p['ppid']:
+                rec = child_seen[pid] = {'ppid': p['ppid'],
+                                         'cpu_s': 0.0 if pid in deltas else max(0.0, float(p['cpu_s'])),
+                                         'pending': False}
+            rec['pending'] = str(p.get('state', '')).startswith('Z')
+            rec['cpu_s'] += deltas.get(pid, 0.0)
+        for pid, rec in child_seen.items():
+            if pid not in live:
+                rec['pending'] = True
+
+        # proc_pid_rusage exposes cumulative CPU from waited-for children, including metal/cc1/air-lld
+        # that started and exited entirely between ps samples. Subtract CPU already observed while a child ran.
+        child_prev = m.setdefault('child_rusage_prev', {})
+        for p in PROCESS_SNAPSHOT:
+            pid = p['pid']
+            if pid not in game:
+                continue
+            child_cpu = proc_child_cpu_s(pid)
+            if child_cpu is None:
+                continue
+            old_child_cpu = child_prev.get(pid)
+            child_prev[pid] = child_cpu
+            if old_child_cpu is None:
+                continue
+            child_delta = max(0.0, child_cpu - old_child_cpu)
+            pending = [r for r in child_seen.values() if r['ppid'] == pid and r['pending'] and r['cpu_s'] > 0]
+            already_counted = min(child_delta, sum(r['cpu_s'] for r in pending))
+            remaining = already_counted
+            for rec in pending:
+                take = min(remaining, rec['cpu_s'])
+                rec['cpu_s'] -= take
+                remaining -= take
+                if rec['cpu_s'] <= 1e-9:
+                    rec['cpu_s'] = 0.0
+                if remaining <= 1e-9:
+                    break
+            game_cpu += max(0.0, child_delta - already_counted)
+        for pid, rec in list(child_seen.items()):
+            if rec['pending'] and rec['cpu_s'] <= 1e-9:
+                child_seen.pop(pid, None)
+        for pid in set(child_prev) - live:
+            child_prev.pop(pid, None)
         for pid in set(m['prev']) - live:
             m['prev'].pop(pid, None)
         # the snapshot can lag the host ticks either way: let a tick go negative so the catch-up tick gives CPU back,
@@ -4333,7 +4411,7 @@ def cmd_quiet(argv):
 def cmd_install(_argv):
     mkdirs()
     for f in ('runq', 'boot_test.sh', 'perf_summary.py', 'make_video.sh', 'compare_video.py', 'scenediff.py', 'abverdict.py',
-              'scenes_gate.sh', 'runq_live.py', 'live_session.py'):
+              'scenes_gate.sh', 'runq_live.py', 'live_session.py', 'test_runq_meter.py'):
         s = os.path.join(HERE, f)
         if os.path.exists(s):
             # copy then rename: bash reads a running script as it goes, so never rewrite boot_test.sh in place
