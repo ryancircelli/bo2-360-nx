@@ -204,9 +204,8 @@ void rex::RegisterGame(rex::GameApi& api) {
       if (!instance || *instance >= *count) {
         throw std::runtime_error("REX_INSTANCE must be less than REX_INSTANCE_COUNT");
       }
-      // WindowSDL tiles this instance as it creates its own window. Disable
-      // the default fullscreen mode so SDL can size and place the window.
-      rex::cvar::SetFlagByName("fullscreen", "false");
+      // Disable fullscreen for copies before the UI system creates its window.
+      (void)settings.SetText(rex::SettingLayer::kTitle, "ui.fullscreen", "false");
     }
     if (!bo2zm::lifecycle::Prepare()) {
       throw std::runtime_error("Could not disable automated diagnostics after a fatal restart");
