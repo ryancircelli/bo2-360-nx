@@ -347,6 +347,7 @@ int main(int argc, char **argv) {
     prune_logs(logs);
     setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);   // the game's shaders expect IEEE results (see tools/mac/bo2zm.command)
     { char n[128]; snprintf(n, sizeof n, "%s_LOG_DIR", g_prefix); setenv(n, logs, 0); }
+    setenv("REX_FAULT_LOG_DIR", logs, 1);   // the SDK appends a line to <logs>/fault.log for every unresolved fault
     chdir(support);
     if (env_of("PRINT_COMMAND")) { for (int i = 0; i < g_argc; i++) printf("%s\n", g_argv[i]); return 0; }
 

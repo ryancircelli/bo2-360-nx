@@ -22,6 +22,7 @@
 #include <signal.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include <rex/assert.h>
@@ -53,6 +54,41 @@ constexpr size_t kMaxHandlerCount = 8;
 // All custom handlers, left-aligned and null terminated.
 // Executed in order.
 std::pair<ExceptionHandler::Handler, void*> handlers_[kMaxHandlerCount];
+
+#if REX_PLATFORM_MAC && REX_ARCH_ARM64
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <pthread.h>
+// Fault log: the process dies right after an unresolved fault and a Finder launch throws stderr away, so write one
+// line to <log dir>/fault.log with write() only (no stdio, no malloc) and fsync it before the signal is re-raised.
+// The launcher exports REX_FAULT_LOG_DIR; the file is opened in Install(), not in the handler.
+static int g_fault_log_fd = -1;
+static size_t FaultHex(char* out, uint64_t v) {
+  size_t n = 0;
+  out[n++] = '0'; out[n++] = 'x';
+  for (int shift = 60; shift >= 0; shift -= 4) out[n++] = "0123456789abcdef"[(v >> shift) & 15];
+  return n;
+}
+static void FaultLogWrite(int signal_number, void* fault_addr, uint64_t pc, uint64_t lr) {
+  if (g_fault_log_fd < 0) return;
+  uint64_t tid = 0;
+  pthread_threadid_np(nullptr, &tid);
+  char line[256];
+  size_t n = 0;
+  auto text = [&](const char* t) { while (*t) line[n++] = *t++; };
+  auto hex = [&](uint64_t v) { n += FaultHex(line + n, v); };
+  text("[fault] unhandled SIG");
+  line[n++] = char('0' + signal_number / 10 % 10); line[n++] = char('0' + signal_number % 10);
+  text(" addr "); hex(uint64_t(fault_addr));
+  text(" pc "); hex(pc);
+  text(" lr "); hex(lr);
+  text(" tid "); hex(tid);
+  text(" image-base "); hex(uint64_t(_dyld_get_image_header(0)));
+  line[n++] = '\n';
+  write(g_fault_log_fd, line, n);
+  fsync(g_fault_log_fd);
+}
+#endif
 
 static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
                                      void* signal_context) {
@@ -454,6 +490,7 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
   }
 #if REX_PLATFORM_MAC && REX_ARCH_ARM64
   // The process dies here; crash reports are not always written for test copies, so leave the site in stderr.
+  FaultLogWrite(signal_number, signal_info->si_addr, thread_context.pc, thread_context.x[30]);
   if (signal_number != SIGILL) {
     char line[160];
     const int n = snprintf(line, sizeof(line), "unhandled signal %d at %p: pc %llx lr %llx\n", signal_number,
@@ -475,6 +512,13 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
 
 void ExceptionHandler::Install(Handler fn, void* data) {
   if (!signal_handlers_installed_) {
+#if REX_PLATFORM_MAC && REX_ARCH_ARM64
+    if (const char* dir = std::getenv("REX_FAULT_LOG_DIR")) {
+      char path[1024];
+      snprintf(path, sizeof(path), "%s/fault.log", dir);
+      g_fault_log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+#endif
     struct sigaction signal_handler;
 
     std::memset(&signal_handler, 0, sizeof(signal_handler));
