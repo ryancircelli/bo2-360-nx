@@ -474,6 +474,10 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
   // No runtime handler resolved this synchronous fault. Restore the disposition
   // and retry the instruction so the OS delivers it to the previous handler
   // (normally the default crash reporter), rather than spinning forever here.
+#if REX_PLATFORM_MAC && REX_ARCH_ARM64
+  // Before the previous handler: the crash reporter installed ahead of us re-raises and never returns here.
+  FaultLogWrite(signal_number, signal_info->si_addr, thread_context.pc, thread_context.x[30]);
+#endif
   const struct sigaction* previous = &original_sigsegv_handler_;
   if (signal_number == SIGILL) previous = &original_sigill_handler_;
 #if REX_PLATFORM_MAC
@@ -490,7 +494,6 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
   }
 #if REX_PLATFORM_MAC && REX_ARCH_ARM64
   // The process dies here; crash reports are not always written for test copies, so leave the site in stderr.
-  FaultLogWrite(signal_number, signal_info->si_addr, thread_context.pc, thread_context.x[30]);
   if (signal_number != SIGILL) {
     char line[160];
     const int n = snprintf(line, sizeof(line), "unhandled signal %d at %p: pc %llx lr %llx\n", signal_number,
