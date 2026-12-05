@@ -1089,10 +1089,10 @@ local function run(mode, inGame, testSpec, focusField, campaignInstalled, instal
     end
     assert(#queuedCommands == queuedBefore, "script checks queued a command instead of using ExecNow")
   end
-  assert((names.CHEATS == true) == (mode == "zombies"), "wrong cheat visibility in " .. mode)
+  -- The port's cheats are gone (game patch files in the Guide replace them).
+  assert(names.CHEATS == nil and LUI.createMenu.Bo2zmExtras_weapons == nil and LUI.createMenu.Bo2zmExtras_zombies == nil,
+         "a cheat page is back in " .. mode)
   assert((names["LOADING SCREEN VIDEO"] == true) == (mode == "zombies"))
-  assert((LUI.createMenu.Bo2zmExtras_weapons ~= nil) == (mode == "zombies"))
-  assert((LUI.createMenu.Bo2zmExtras_zombies ~= nil) == (mode == "zombies"))
   if mode ~= "zombies" then
     assert(not extras.popupBackground, "a Zombies popup material was used")
     assert(extras.previous == (inGame and (mode == "campaign" and "ObjectiveInfoMenu" or "class")
@@ -1126,13 +1126,8 @@ local function run(mode, inGame, testSpec, focusField, campaignInstalled, instal
     end
     assert(pause.buttonList.children[2].label == "EXTRAS", "pause Extras was not added")
   end
-  if mode == "zombies" and inGame then
-    assert(loadfile("tools/tests/player_cheat_ui.lua"))()({dvars = dvars, commands = logs, object = object,
-      methods = methods, reviewCase = reviewCase})
-  elseif mode ~= "zombies" then
-    for _, command in ipairs(logs) do
-      assert(not string.find(command, "bo2zm_player ", 1, true), "player cheat transport used outside Zombies")
-    end
+  for _, command in ipairs(logs) do
+    assert(not string.find(command, "bo2zm_player ", 1, true), "player command transport used: " .. command)
   end
   for _, line in ipairs(logs) do assert(not string.find(line, "bo2zm_log error:", 1, true), line) end
   print(mode .. (inGame and " in match" or " front end") .. ": home focus, actions, Extras, profiles and wrapper scope passed")

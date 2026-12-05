@@ -2,7 +2,7 @@
 //
 // FPS counter: bo2zm_show_fps (drawn at the top left by the output pass, bo2zm_native_targets.cpp), saved as
 // "fps_counter = on|off" in the settings file (bo2zm_settings.cpp). The fly combo and collision settings are saved
-// too. The cheats themselves are not: they start off on each run (god mode starts as bo2zm_test_god, for test runs).
+// too.
 //
 // FPS cap: PaceFrame runs at the start of the frame hook, right before sub_8240F058, the game's own frame timing (in
 // the main loop sub_824120A8: it runs the event loop sub_8240CDE0 while it waits out com_maxfps, then measures the
@@ -35,10 +35,6 @@
 // DEBUG page settings (bo2zm_debug_options.cpp) are kept here with the rest, and the program shows the build and this
 // run's log file to the page (bo2zm_build_ui, bo2zm_log_ui).
 //
-// CHEATS (saved, off by default): the cheat settings and the menu's cheat commands work only while it is on
-// (bo2zm::cheats::MenuCheats). Off pauses them: SetCheats keeps each pick, the menu still shows it, and on gives it
-// back. The test helpers below set the cheats directly, whatever CHEATS is.
-//
 // LOADING SCREEN VIDEO (saved, on by default): bo2zm_loading_video. Off, the loading screen of the four DLC
 // maps shows the map's image, as in an online match, instead of playing the map's video (src/ui/menus.lua,
 // WrapLoading). A value set in bo2zm.toml wins over the saved pick, so a test toml can turn the video off.
@@ -57,6 +53,9 @@
 #include <string>
 #include <thread>
 
+#include <mutex>
+#include <vector>
+#include <rex/ui/guide.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/platform.h>
@@ -73,7 +72,7 @@ REXCVAR_DECLARE(int32_t, bo2zm_ipak_mb_s_in_match);
 #endif
 
 #include "bo2zm_autoexec.h"
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_debug_options.h"
 #include "bo2zm_mode.h"
 #include "bo2zm_preset.h"
@@ -118,25 +117,12 @@ REXCVAR_DEFINE_INT32(bo2zm_test_start_wait_s, 0, "BO2",
 REXCVAR_DEFINE_BOOL(bo2zm_test_lobby_only, false, "BO2",
                     "Test helper, with bo2zm_test_start: select the match and stay in the local lobby")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(bo2zm_test_god, false, "BO2",
-                    "God mode at start-up (keep player 0 invulnerable). The Extras menu turns it on or off")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(bo2zm_test_ignore, false, "BO2",
-                    "Test helper: zombies ignore player 0 from start-up. The Extras menu turns it on or off")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(bo2zm_test_ammo, false, "BO2",
-                    "Test helper: infinite ammo at start-up. The Extras menu turns it on or off")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(bo2zm_loading_video, true, "BO2",
                     "The loading screen of Die Rise, Mob of the Dead, Buried and Origins plays the map's video (the "
                     "game's own). false = the map's loading image, as in an online match. Extras > LOADING SCREEN "
                     "VIDEO sets it too and saves the pick (loading_video); a value set here wins over the saved pick");
 
 namespace {
-
-using bo2zm::cheats::kFlyOff;
-using bo2zm::cheats::kNoclip;
-using bo2zm::cheats::kUfo;
 
 bool LocalCamoAssetsReady() {
 #if defined(BO2_GAME_CAMPAIGN)
@@ -238,113 +224,8 @@ int CoresInUse() {
 }
 void SetCoresInUse(int) {}  // it only shows what the game does
 
-int God() {
-  return bo2zm::cheats::GodMode();
-}
-void SetGod(int on) {
-  bo2zm::cheats::SetGodMode(on);
-}
-// Noclip and UFO are one fly mode: turning one on turns the other off.
-int Noclip() {
-  return bo2zm::cheats::FlyMode() == kNoclip;
-}
-void SetNoclip(int on) {
-  if (on || bo2zm::cheats::FlyMode() == kNoclip) {
-    bo2zm::cheats::SetFlyMode(on ? kNoclip : kFlyOff);
-  }
-}
-int Ufo() {
-  return bo2zm::cheats::FlyMode() == kUfo;
-}
-void SetUfo(int on) {
-  if (on || bo2zm::cheats::FlyMode() == kUfo) {
-    bo2zm::cheats::SetFlyMode(on ? kUfo : kFlyOff);
-  }
-}
-int Combo() {
-  return bo2zm::cheats::Combo();
-}
-void SetCombo(int on) {
-  bo2zm::cheats::SetCombo(on);
-}
-int ComboMode() {
-  return bo2zm::cheats::ComboMode() == kUfo;
-}
-void SetComboMode(int ufo) {
-  bo2zm::cheats::SetComboMode(ufo ? kUfo : kNoclip);
-}
-int Collision() {
-  return bo2zm::cheats::FlyCollision();
-}
-void SetCollision(int on) {
-  bo2zm::cheats::SetFlyCollision(on);
-}
-int Jump() {
-  return bo2zm::cheats::JumpLevel();
-}
-void SetJump(int level) {
-  bo2zm::cheats::SetJumpLevel(level);
-}
-int HudHidden() {
-  return bo2zm::cheats::HudHidden();
-}
-void SetHudHidden(int hidden) {
-  bo2zm::cheats::SetHudHidden(hidden);
-}
-int ThirdPerson() {
-  return bo2zm::cheats::ThirdPerson();
-}
-void SetThirdPerson(int on) {
-  bo2zm::cheats::SetThirdPerson(on);
-}
-int ThirdCrosshair() {
-  return bo2zm::cheats::ThirdPersonCrosshairSetting();
-}
-void SetThirdCrosshair(int mode) {
-  bo2zm::cheats::SetThirdPersonCrosshair(mode);
-}
-int CrosshairType() {
-  return bo2zm::cheats::CrosshairType();
-}
-void SetCrosshairType(int type) {
-  bo2zm::cheats::SetCrosshairType(type);
-}
-int CrosshairColor() {
-  return bo2zm::cheats::CrosshairColor();
-}
-void SetCrosshairColor(int color) {
-  bo2zm::cheats::SetCrosshairColor(color);
-}
-int Explosive() {
-  return bo2zm::cheats::ExplosiveBullets();
-}
-void SetExplosive(int on) {
-  bo2zm::cheats::SetExplosiveBullets(on);
-}
-int ZombiesIgnore() {
-  return bo2zm::cheats::ZombiesIgnore();
-}
-void SetZombiesIgnore(int on) {
-  bo2zm::cheats::SetZombiesIgnore(on);
-}
-// The round picker (ROUND in the menu's Zombies page): which round, applied by bo2zm_goto_round. Named "r<round>"
-// so the menu's index ("bo2zm_round 4") is never read as a name.
-constexpr const char* kRounds[] = {"r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r35", "r40", "r45", "r50", "r55", "r60", "r65", "r70", "r75", "r80", "r85", "r90", "r95", "r100", "r110", "r120", "r130", "r140", "r150", "r160", "r170", "r180", "r190", "r200", "r210", "r220", "r230", "r240", "r250", "r255"};
-int g_round_choice = 0;
 std::atomic<bool> g_changed{false};  // a menu command just ran
 constexpr int kCompareEveryFrames = 8;
-int RoundChoice() {
-  return g_round_choice;
-}
-void SetRoundChoice(int index) {
-  g_round_choice = index;
-}
-int KeepPerks() {
-  return bo2zm::cheats::KeepPerksOn();
-}
-void SetKeepPerks(int on) {
-  bo2zm::cheats::SetKeepPerks(on);
-}
 // The frame rate cap (FPS CAP in the game's graphics settings): PaceFrame waits out the rest of each frame.
 constexpr const char* kFpsCaps[] = {"30", "60"};
 constexpr int kFpsCapValues[] = {30, 60};
@@ -456,55 +337,6 @@ int ShowPreset() {
 void SetShowPreset(int on) {
   rex::cvar::SetFlagByName("bo2zm_preset_on_screen", on ? "true" : "false");
 }
-int StopSpawns() {
-  return bo2zm::cheats::StopSpawns();
-}
-void SetStopSpawns(int on) {
-  bo2zm::cheats::SetStopSpawns(on);
-}
-int NoRecoil() {
-  return bo2zm::cheats::NoRecoil();
-}
-void SetNoRecoil(int on) {
-  bo2zm::cheats::SetNoRecoil(on);
-}
-int Ammo() {
-  return bo2zm::cheats::InfiniteAmmo();
-}
-void SetAmmo(int on) {
-  bo2zm::cheats::SetInfiniteAmmo(on);
-}
-int Fov() {
-  return bo2zm::cheats::FieldOfView();
-}
-void SetFov(int level) {
-  bo2zm::cheats::SetFieldOfView(level);
-}
-int Feather() {
-  return bo2zm::cheats::FeatherFall();
-}
-void SetFeather(int on) {
-  bo2zm::cheats::SetFeatherFall(on);
-}
-int GivePap() {
-  return bo2zm::cheats::GivePackAPunch();
-}
-void SetGivePap(int on) {
-  bo2zm::cheats::SetGivePackAPunch(on);
-}
-int CrossPerks() {
-  return bo2zm::cheats::CrossMapPerks();
-}
-int MoveSpeed() {
-  return bo2zm::cheats::MoveSpeed();
-}
-void SetMoveSpeed(int level) {
-  bo2zm::cheats::SetMoveSpeed(level);
-}
-void SetCrossPerks(int on) {
-  bo2zm::cheats::SetCrossMapPerks(on);
-}
-
 constexpr const char* kOffOn[] = {"off", "on"};
 constexpr const char* kDefaultModes[] = {"campaign", "multiplayer", "zombies"};
 // DEFAULT GAMEMODE shows the mode that will start (the saved one, or the installed one that replaces it) and takes
@@ -529,53 +361,9 @@ constexpr const char* kCachesOnOff[] = {"on", "off"};
 constexpr const char* kLogDetails[] = {"normal", "detailed"};
 constexpr const char* kMaxLogFiles[] = {"5", "10", "20", "off"};  // bo2zm::debug::MaxLogFiles
 constexpr const char* kPurgeTiers[] = {"logs", "screenshots", "traces", "all"};
-constexpr const char* kFlyModes[] = {"noclip", "ufo"};
-constexpr const char* kJumpLevels[] = {"normal", "high", "higher", "highest", "insane", "extreme"};
-constexpr const char* kMoveSpeeds[] = {"normal", "fast", "faster", "fastest"};
-constexpr const char* kShownHidden[] = {"shown", "hidden"};
-constexpr const char* kCrosshairModes[] = {"off", "aiming", "always"};
-constexpr const char* kCrosshairTypes[] = {"dot", "cross"};
-constexpr const char* kCrosshairColorNames[] = {"white", "red", "green", "cyan", "yellow", "magenta", "orange"};
-constexpr const char* kFovs[] = {"55", "60", "65", "70", "75", "80", "85", "90", "95", "100", "105", "110"};
 constexpr const char* kDebugPresets[] = {"custom", "basic", "verbose", "graphics", "performance", "crash", "full"};
 
-// The settings that are cheats: with CHEATS off (bo2zm::cheats::MenuCheats) the menu cannot change them. The fly and
-// crosshair preferences (collision, combo, its mode, the third person crosshair) are not cheats by themselves.
-bool IsCheat(std::string_view name) {
-  constexpr std::string_view kCheats[] = {"god",      "noclip",     "ufo",        "fov",   "ammo", "explosive",
-                                          "norecoil", "zm_ignore",  "zm_nospawn", "keep_perks", "round", "jump",
-                                          "feather",  "hud",        "third",      "speed"};
-  return std::find(std::begin(kCheats), std::end(kCheats), name) != std::end(kCheats);
-}
-
-bool IsPlayerOption(std::string_view name) {
-  constexpr std::string_view names[] = {
-      "cheats", "god", "noclip", "ufo", "collision", "combo", "combo_mode", "fov", "ammo", "explosive",
-      "norecoil", "zm_ignore", "keep_perks", "jump", "feather", "hud", "third", "third_crosshair",
-      "tpp_type", "tpp_color", "give_pap", "cross_perks", "speed"};
-  return std::find(std::begin(names), std::end(names), name) != std::end(names);
-}
-
-bool IsWorldCommand(std::string_view name) {
-  constexpr std::string_view names[] = {"bo2zm_hold", "bo2zm_release", "bo2zm_round", "bo2zm_goto_round",
-      "bo2zm_powerup", "bo2zm_kill_zombies", "bo2zm_doors", "bo2zm_power", "bo2zm_debris", "bo2zm_zm_nospawn"};
-  return std::find(std::begin(names), std::end(names), name) != std::end(names);
-}
-
-bool IsPlayerAction(std::string_view name) {
-  constexpr std::string_view names[] = {"bo2zm_perk", "bo2zm_remove_perks", "bo2zm_give_weapon",
-      "bo2zm_pap_weapon", "bo2zm_max_points", "bo2zm_reset_cheats"};
-  return std::find(std::begin(names), std::end(names), name) != std::end(names);
-}
-
-bool ValidLocal(int local) { return local >= 0 && local < 4; }
-bool PrimaryLocal(int local) { return ValidLocal(local) && local == bo2zm::cheats::PrimaryLocalPlayer(); }
-int PlayerMaster(int local) {
-  int value = 0;
-  return ValidLocal(local) && bo2zm::cheats::GetPlayerOption(local, "cheats", value) ? value : 0;
-}
-
-void SetCheats(int on);
+bool PrimaryLocal(int local) { return local < 0 || local == bo2zm::match::PrimaryLocalPlayer(); }
 
 struct Option {
   const char* name;      // "bo2zm_<name>" is the command, "bo2zm_<name>_ui" the dvar the menu shows
@@ -596,23 +384,9 @@ constexpr Option kOptions[] = {
     {"loading_video", "loading_video", kOffOn, 2, LoadingVideo, SetLoadingVideo},
     {"cpu_cores", "cpu_cores", kCoreCounts, 2, CpuCores, SetCpuCores},
     {"cpu_cores_in_use", nullptr, kCoresInUse, 4, CoresInUse, SetCoresInUse},
-    {"cheats", "cheats", kOffOn, 2, bo2zm::cheats::MenuCheats, SetCheats},
     {"dbg", "debug", kOffOn, 2, bo2zm::debug::Enabled, bo2zm::debug::SetEnabled},
     {"dbg_preset", "debug_preset", kDebugPresets, 7, bo2zm::debug::Preset, bo2zm::debug::SetPreset},
     {"mark_location", "mark_location", kOffOn, 2, bo2zm::debug::MarkLocation, bo2zm::debug::SetMarkLocation},
-    {"god", nullptr, kOffOn, 2, God, SetGod},
-    {"noclip", nullptr, kOffOn, 2, Noclip, SetNoclip},
-    {"ufo", nullptr, kOffOn, 2, Ufo, SetUfo},
-    {"collision", "fly_collision", kOffOn, 2, Collision, SetCollision},
-    {"combo", "fly_combo", kOffOn, 2, Combo, SetCombo},
-    {"combo_mode", "fly_combo_mode", kFlyModes, 2, ComboMode, SetComboMode},
-    {"fov", "field_of_view", kFovs, 12, Fov, SetFov},
-    {"ammo", nullptr, kOffOn, 2, Ammo, SetAmmo},
-    {"explosive", nullptr, kOffOn, 2, Explosive, SetExplosive},
-    {"norecoil", nullptr, kOffOn, 2, NoRecoil, SetNoRecoil},
-    {"zm_ignore", nullptr, kOffOn, 2, ZombiesIgnore, SetZombiesIgnore},
-    {"zm_nospawn", nullptr, kOffOn, 2, StopSpawns, SetStopSpawns},
-    {"keep_perks", nullptr, kOffOn, 2, KeepPerks, SetKeepPerks},
     {"fps_cap", "fps_cap", kFpsCaps, 2, FpsCap, SetFpsCap},
     {"vsync", "vsync", kOffOn, 2, Vsync, SetVsync},
     {"window_mode", "window_mode", kWindowModes, 2, WindowMode, SetWindowMode},
@@ -629,65 +403,8 @@ constexpr Option kOptions[] = {
     {"max_logs", "max_log_files", kMaxLogFiles, 4, bo2zm::debug::MaxLogFiles, bo2zm::debug::SetMaxLogFiles},
     {"purge_tier", nullptr, kPurgeTiers, 4, bo2zm::debug::PurgeTier, bo2zm::debug::SetPurgeTier},
     {"show_preset", "show_preset", kOffOn, 2, ShowPreset, SetShowPreset},
-    {"round", nullptr, kRounds, int(std::size(kRounds)), RoundChoice, SetRoundChoice},
-    {"jump", nullptr, kJumpLevels, 6, Jump, SetJump},
-    {"speed", nullptr, kMoveSpeeds, 4, MoveSpeed, SetMoveSpeed},
-    {"feather", nullptr, kOffOn, 2, Feather, SetFeather},
-    {"hud", nullptr, kShownHidden, 2, HudHidden, SetHudHidden},
-    {"third", nullptr, kOffOn, 2, ThirdPerson, SetThirdPerson},
-    {"third_crosshair", "third_person_crosshair", kCrosshairModes, 3, ThirdCrosshair, SetThirdCrosshair},
-    {"tpp_type", "tpp_crosshair_type", kCrosshairTypes, 2, CrosshairType, SetCrosshairType},
-    {"tpp_color", "tpp_crosshair_color", kCrosshairColorNames, 7, CrosshairColor, SetCrosshairColor},
-    {"give_pap", "give_pack_a_punch", kOffOn, 2, GivePap, SetGivePap},
-    {"cross_perks", "cross_map_perks", kOffOn, 2, CrossPerks, SetCrossPerks},
 };
 constexpr size_t kCount = sizeof(kOptions) / sizeof(kOptions[0]);
-
-// The core preserves personal picks through master-off. Only world-option picks
-// are parked here, and only the primary player's switch can change them.
-std::array<int, kCount> g_parked = [] {
-  std::array<int, kCount> parked;
-  parked.fill(-1);
-  return parked;
-}();
-
-void SetCheats(int on) {
-  const int local = bo2zm::cheats::PrimaryLocalPlayer();
-  if (!ValidLocal(local) || (on != 0) == (PlayerMaster(local) != 0)) return;
-  if (!on) for (size_t i = 0; i < kCount; ++i) {
-    if (IsCheat(kOptions[i].name) && !IsPlayerOption(kOptions[i].name) &&
-        std::string_view(kOptions[i].name) != "round") g_parked[i] = kOptions[i].get();
-  }
-  bo2zm::cheats::SetPlayerOption(local, "cheats", on);
-  if (on) for (size_t i = 0; i < kCount; ++i) {
-    if (g_parked[i] < 0) continue;
-    kOptions[i].set(g_parked[i]);
-    g_parked[i] = -1;
-  }
-}
-
-int PlayerValue(int local, size_t index) {
-  const auto& option = kOptions[index];
-  if (IsPlayerOption(option.name)) {
-    int value = -1;
-    if (!ValidLocal(local) || !bo2zm::cheats::GetPlayerOption(local, option.name, value) ||
-        value < 0 || value >= option.count) return -1;
-    return value;
-  }
-  return g_parked[index] >= 0 ? g_parked[index] : option.get();
-}
-
-bool SetPlayerValue(int local, const Option& option, int value) {
-  if (IsPlayerOption(option.name)) {
-    if (!ValidLocal(local)) return false;
-    if (std::string_view(option.name) == "cheats" && PrimaryLocal(local)) SetCheats(value);
-    else return bo2zm::cheats::SetPlayerOption(local, option.name, value);
-    return true;
-  }
-  if (ValidLocal(local) && !PrimaryLocal(local)) return false;
-  option.set(value);
-  return true;
-}
 
 // The value's index from its name (and true/false for off/on) or its index (the menu sends indexes; names come first,
 // so a numeric name such as a field of view in degrees is read as the name); -1 if neither.
@@ -710,21 +427,6 @@ int Parse(const Option& option, std::string_view text) {
   return index < option.count ? index : -1;
 }
 
-std::string PlayerPreference(int controller, const Option& option) {
-  return "player." + std::to_string(controller) + "." + option.saved_as;
-}
-
-void LoadPlayerPreferences(int controller, int local) {
-  for (const auto& option : kOptions) {
-    if (!IsPlayerOption(option.name) || !option.saved_as) continue;
-    auto saved = bo2zm::settings::Get(PlayerPreference(controller, option));
-    if (!saved && PrimaryLocal(local)) saved = bo2zm::settings::Get(option.saved_as);
-    if (!saved) continue;
-    const int value = Parse(option, *saved);
-    if (value >= 0) SetPlayerValue(local, option, value);
-  }
-}
-
 void AppendUi(PPCContext& ctx, uint8_t* base, std::string& pending, std::string command) {
   if (!pending.empty() && pending.size() + command.size() + 2 > 1500) {
     bo2zm::autoexec::ExecuteCommands(ctx, base, pending);
@@ -732,6 +434,29 @@ void AppendUi(PPCContext& ctx, uint8_t* base, std::string& pending, std::string 
   }
   if (!pending.empty()) pending += "; ";
   pending += command;
+}
+
+// Changes from the Guide (UI thread), run by EveryFrame on the game's thread.
+std::mutex g_guide_mutex;
+std::vector<std::pair<std::string, std::string>> g_guide_commands;
+
+void QueueGuideCommand(std::string name, std::string argument) {
+  std::lock_guard lock(g_guide_mutex);
+  g_guide_commands.emplace_back(std::move(name), std::move(argument));
+  g_changed.store(true, std::memory_order_relaxed);
+}
+
+void RunGuideCommands() {
+  std::vector<std::pair<std::string, std::string>> commands;
+  {
+    std::lock_guard lock(g_guide_mutex);
+    if (g_guide_commands.empty()) [[likely]] return;
+    commands.swap(g_guide_commands);
+  }
+  for (const auto& [name, argument] : commands) {
+    REXLOG_INFO("[extras] guide: {} {}", name, argument);
+    bo2zm::extras::RunCommand(name, argument);
+  }
 }
 
 }  // namespace
@@ -816,7 +541,7 @@ void bo2zm::extras::PaceFrame() {
   if (front_end_cap > 0) {
     cap = front_end_cap;
     vsync = false;
-  } else if ((cap >= 60 && !vsync) || !bo2zm::cheats::InMatch()) [[likely]] {
+  } else if ((cap >= 60 && !vsync) || !bo2zm::match::InMatch()) [[likely]] {
     next = {};
     return;
   }
@@ -839,7 +564,7 @@ void bo2zm::extras::PaceFrame() {
 }
 
 bool bo2zm::extras::RunCommand(std::string_view name, std::string_view argument) {
-  return RunPlayerCommand(bo2zm::cheats::PrimaryLocalPlayer(), name, argument);
+  return RunPlayerCommand(-1, name, argument);
 }
 
 bool bo2zm::extras::RunPlayerCommand(int local, std::string_view name, std::string_view argument) {
@@ -850,60 +575,34 @@ bool bo2zm::extras::RunPlayerCommand(int local, std::string_view name, std::stri
   const auto full_name = name;
   name.remove_prefix(kPrefix.size());
   g_changed.store(true, std::memory_order_relaxed);
-  if (!bo2zm::mode::IsZombies() && (IsPlayerOption(name) || IsWorldCommand(full_name) || IsPlayerAction(full_name)))
-    return true;
-  if (IsWorldCommand(full_name) && !PrimaryLocal(local)) {
-    REXLOG_WARN("[extras] {} requires the primary local player", full_name);
+  // The settings are the console's: only the primary player (or no player, the compatibility commands) changes them.
+  if (PrimaryLocal(local) && bo2zm::debug::RunCommand(std::string(full_name), argument)) {
     return true;
   }
-  if (name == "reset_cheats") {
-    if (!ValidLocal(local)) return true;
-    if (PrimaryLocal(local)) g_parked.fill(-1);
-    return bo2zm::cheats::RunPlayerCommand(local, full_name, argument);
-  }
-  if ((name == "goto_round" || IsCheat(name)) && !PlayerMaster(local)) {
-    REXLOG_INFO("[extras] bo2zm_{} ignored: CHEATS is off", name);
-    return true;
-  }
-  if (name == "goto_round") {
-    bo2zm::cheats::GoToRound(std::atoi(kRounds[g_round_choice] + 1));
-    return true;
-  }
-  if ((!ValidLocal(local) || PrimaryLocal(local)) && bo2zm::debug::RunCommand(std::string(full_name), argument)) {
-    return true;
-  }
-  for (size_t i = 0; i < kCount; ++i) {
-    const Option& option = kOptions[i];
+  for (const Option& option : kOptions) {
     if (name != option.name) {
       continue;
     }
-    if (!IsPlayerOption(name) && ValidLocal(local) && !PrimaryLocal(local)) return true;
+    if (!PrimaryLocal(local)) return true;
     const int value = Parse(option, argument);
     if (value < 0) {
       REXLOG_WARN("[extras] bo2zm_{}: unknown value {}", option.name, argument);
-    } else if (value != PlayerValue(local, i)) {
+    } else if (value != option.get()) {
       REXLOG_INFO("[extras] {} {}", option.name, option.values[value]);
-      SetPlayerValue(local, option, value);
+      option.set(value);
     }
     return true;
   }
-  return ValidLocal(local) && bo2zm::cheats::RunPlayerCommand(local, full_name, argument);
+  return false;
 }
 
 void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
   bo2zm::scripts::EveryFrame(ctx, base);
+  RunGuideCommands();
   static int shown[kCount];
   static bool started = false;
   static int frames = 0;
-  static std::array<bool, 4> loaded{};
-  static std::array<int, 4> mapped = {-2, -2, -2, -2};
-  static auto player_shown = [] {
-    std::array<std::array<int, kCount>, 4> result;
-    for (auto& values : result) values.fill(-2);
-    return result;
-  }();
-  // The settings change through the menu's commands (which mark g_changed) and a few program paths (the fly combo,
-  // the cheats reset); every 8th frame catches those.
+  // The settings change through the menu's commands (which mark g_changed) and a few program paths ; every 8th frame catches those.
   if (started && !g_changed.load(std::memory_order_relaxed) && ++frames < kCompareEveryFrames) [[likely]] {
     return;
   }
@@ -911,13 +610,6 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
   g_changed.store(false, std::memory_order_relaxed);
   if (!started) [[unlikely]] {
     started = true;
-    bo2zm::cheats::SetGodMode(REXCVAR_GET(bo2zm_test_god));
-    if (REXCVAR_GET(bo2zm_test_ignore)) {
-      bo2zm::cheats::SetZombiesIgnore(true);
-    }
-    if (REXCVAR_GET(bo2zm_test_ammo)) {
-      bo2zm::cheats::SetInfiniteAmmo(true);
-    }
     // The DEBUG page's info line, and the installed modes: the menus offer only those (the home menu's Back popup,
     // DEFAULT GAMEMODE, the campaign's mode menu).
     bo2zm::autoexec::ExecuteCommands(ctx, base, "set bo2zm_build_ui \"" + bo2zm::debug::BuildText() +
@@ -943,7 +635,7 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
     for (size_t i = 0; i < kCount; ++i) {
       const Option& option = kOptions[i];
       shown[i] = -1;
-      if (!option.saved_as || IsPlayerOption(option.name)) {
+      if (!option.saved_as) {
         continue;
       }
       // LOADING SCREEN VIDEO, CPU CORES and MAX LOG FILES set in bo2zm.toml (a test run) keep that value.
@@ -967,47 +659,18 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
     bo2zm::debug::Sync();  // the DEBUG switch and its picks as read (log level, texture checks, the profile's flag)
   }
 
-  for (int controller = 0; controller < 4; ++controller) {
-    const int local = bo2zm::cheats::LocalPlayerForController(controller);
-    if (mapped[controller] != local) {
-      mapped[controller] = local;
-      player_shown[controller].fill(-2);
-    }
-    if (bo2zm::mode::IsZombies() && ValidLocal(local) && !loaded[controller]) {
-      LoadPlayerPreferences(controller, local);
-      loaded[controller] = true;
-    }
-  }
   std::string commands;
-  const int primary = bo2zm::cheats::PrimaryLocalPlayer();
   for (size_t i = 0; i < kCount; ++i) {
     const Option& option = kOptions[i];
-    const int value = PlayerValue(primary, i);
+    const int value = option.get();
     if (value == shown[i]) [[likely]] {
       continue;
     }
-    if (shown[i] >= 0 && option.saved_as && !IsPlayerOption(option.name) && value >= 0 && value < option.count) {
+    if (shown[i] >= 0 && option.saved_as && value >= 0 && value < option.count) {
       bo2zm::settings::Set(option.saved_as, option.values[value]);
     }
     shown[i] = value;
     AppendUi(ctx, base, commands, "set bo2zm_" + std::string(option.name) + "_ui " + std::to_string(value));
-  }
-  for (int controller = 0; controller < 4; ++controller) {
-    const int local = mapped[controller];
-    for (size_t i = 0; i < kCount; ++i) {
-      const auto& option = kOptions[i];
-      if (!IsPlayerOption(option.name) && !IsCheat(option.name)) continue;
-      const int value = bo2zm::mode::IsZombies() && ValidLocal(local) ? PlayerValue(local, i) : -1;
-      const int before = player_shown[controller][i];
-      if (before == value) continue;
-      if (before >= 0 && value >= 0 && value < option.count && option.saved_as && IsPlayerOption(option.name)) {
-        bo2zm::settings::Set(PlayerPreference(controller, option), option.values[value]);
-        if (PrimaryLocal(local)) bo2zm::settings::Set(option.saved_as, option.values[value]);
-      }
-      player_shown[controller][i] = value;
-      AppendUi(ctx, base, commands, "set bo2zm_p" + std::to_string(controller) + "_" + option.name + "_ui " +
-                                    std::to_string(value));
-    }
   }
   // PURGE DEBUG INFO's DELETE button (bo2zm_purge_ui): what the tier holds, or what it deleted.
   static std::string shown_purge;
@@ -1018,4 +681,98 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
   if (!commands.empty()) {
     bo2zm::autoexec::ExecuteCommands(ctx, base, commands);
   }
+}
+
+// ---- Guide pages -------------------------------------------------------------
+
+namespace {
+
+struct GuideLabel {
+  const char* name;
+  const char* label;
+  const char* group;
+  const char* description;
+};
+
+// Every kOptions row the Guide shows, in menu order. Rows not listed here (the debug ones) go to "Debug".
+constexpr GuideLabel kGuideLabels[] = {
+    {"fps", "FPS Counter", "Display", "Show the frame rate in the corner of the screen."},
+    {"fps_cap", "FPS Cap", "Display", "Limit matches to 60 or 30 frames per second."},
+    {"vsync", "Vertical Sync", "Display", "Wait for the display before showing each frame."},
+    {"window_mode", "Window Mode", "Display", "Full screen or a window."},
+    {"loading_video", "Loading Video", "Display", "Play the video behind the loading screens."},
+    {"split_quality", "Split-Screen Quality", "Split-Screen", "Graphics preset used in split-screen."},
+    {"split_model", "Split-Screen Model Scale", "Split-Screen", "Model detail scale in split-screen."},
+    {"ipak_rate", "Texture Streaming Rate", "Performance", "How fast textures stream in."},
+    {"texture_memory", "Texture Memory", "Performance", "Memory given to streamed textures."},
+    {"cpu_cores", "CPU Cores", "Performance", "Cores the game may use (3 or 4). Applies on the next launch."},
+    {"cpu_cores_in_use", "CPU Cores In Use", "Performance", "Cores the game uses now."},
+    {"keyboard", "Keyboard and Mouse", "Controls", "Play with the keyboard and mouse."},
+    {"default_mode", "Start In", "Game", "The mode the game starts in."},
+    {"platform", "Platform", "Game", "The platform this build runs on."},
+    {"show_preset", "Show Preset", "Game", "Show the active split-screen preset."},
+};
+
+const GuideLabel* FindGuideLabel(std::string_view name) {
+  for (const auto& l : kGuideLabels) {
+    if (name == l.name) return &l;
+  }
+  return nullptr;
+}
+
+std::string Pretty(std::string_view value) {
+  std::string out(value);
+  for (auto& c : out) {
+    if (c == '_') c = ' ';
+  }
+  if (!out.empty()) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
+  return out;
+}
+
+rex::ui::guide::Item OptionItem(size_t index, const char* label, const char* description) {
+  namespace guide = rex::ui::guide;
+  const Option& option = kOptions[index];
+  const std::string name = option.name;
+  std::vector<std::string> shown;
+  for (int v = 0; v < option.count; ++v) shown.push_back(Pretty(option.values[v]));
+  auto get = [index] { return kOptions[index].get(); };
+  if (option.count == 2 && option.values == kOffOn) {
+    auto item = guide::Toggle(
+        label, [get] { return get() != 0; },
+        [name](bool on) { QueueGuideCommand("bo2zm_" + name, on ? "on" : "off"); }, description);
+    return item;
+  }
+  return guide::Choice(
+      label, std::move(shown), get,
+      [name, index](int v) { QueueGuideCommand("bo2zm_" + name, kOptions[index].values[v]); }, description);
+}
+
+}  // namespace
+
+void bo2zm::extras::RegisterGuidePages() {
+  namespace guide = rex::ui::guide;
+  guide::Page page;
+  page.id = "bo2zm.extras";
+  page.title = "Black Ops II";
+  page.blade = std::string(guide::kBladeGame);
+  page.description = "The port's Extras: display, split-screen and performance.";
+  std::vector<guide::Item> debug;
+  // Listed rows first, in kGuideLabels order, then the rest under Debug.
+  for (const auto& l : kGuideLabels) {
+    for (size_t i = 0; i < kCount; ++i) {
+      if (std::string_view(kOptions[i].name) != l.name) continue;
+      auto item = OptionItem(i, l.label, l.description).InGroup(l.group);
+      const std::string_view name = l.name;
+      if (name == "cpu_cores_in_use" || name == "platform") {
+        item.enabled = [] { return false; };
+      }
+      page.items.push_back(std::move(item));
+    }
+  }
+  for (size_t i = 0; i < kCount; ++i) {
+    if (FindGuideLabel(kOptions[i].name)) continue;
+    debug.push_back(OptionItem(i, kOptions[i].name, "Debug option.").InGroup("Debug"));
+  }
+  for (auto& item : debug) page.items.push_back(std::move(item));
+  guide::RegisterPage(std::move(page));
 }

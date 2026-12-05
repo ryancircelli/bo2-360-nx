@@ -52,7 +52,7 @@
 #include <switch.h>
 #endif
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 
 REXCVAR_DEFINE_BOOL(bo2zm_controller_screen, true, "BO2",
                     "Switch: in the Local and System Link lobbies a new controller joins through the system's "
@@ -412,7 +412,7 @@ PadEdit OnPad(const bo2zm::pad::Pad& pad) {
     edit.hide = pad.buttons;  // the screen has the controllers
     return edit;
   }
-  if (bo2zm::cheats::InMatch()) {
+  if (bo2zm::match::InMatch()) {
     return edit;
   }
   int first = owner.load(std::memory_order_relaxed);
@@ -459,7 +459,7 @@ PadEdit OnPad(const bo2zm::pad::Pad& pad) {
 }
 
 void EveryFrame() {
-  if (bo2zm::cheats::InMatch()) {
+  if (bo2zm::match::InMatch()) {
     lobby_open.store(false, std::memory_order_relaxed);
     return;
   }

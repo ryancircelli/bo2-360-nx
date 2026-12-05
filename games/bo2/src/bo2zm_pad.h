@@ -1,7 +1,6 @@
 // The port's button combinations: the game's controller reads go through one hook (bo2zm_pad.cpp), which hands
 // each read to the modules that have a combination and hides the buttons they used from the game.
 //   Back + Up / Down    graphics preset one step higher / lower (bo2zm_preset.cpp)
-//   Aim + Down          fly mode on / off, when the Extras combo is enabled (bo2zm_cheats.cpp)
 
 #pragma once
 

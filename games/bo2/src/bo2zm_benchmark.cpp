@@ -27,7 +27,7 @@
 #include <rex/logging.h>
 #include <rex/system/xthread.h>
 
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_lifecycle.h"
 #include "bo2zm_perf_log.h"
 #include "bo2zm_preset.h"
@@ -297,8 +297,8 @@ void StepSpot(double t) {
   if (step == 0 && t >= 0.0) {
     held = spot;
     if (spot.at_spawn) {
-      bo2zm::cheats::Spot now;
-      if (!bo2zm::cheats::PlayerSpot(now)) {
+      bo2zm::match::Spot now;
+      if (!bo2zm::match::PlayerSpot(now)) {
         return;  // no player yet: the next frame tries again
       }
       for (int i = 0; i < 3; ++i) {
@@ -306,8 +306,8 @@ void StepSpot(double t) {
       }
     }
     step = 1;
-    bo2zm::cheats::HoldAt(held.feet, held.pitch, held.yaw);
-    bo2zm::cheats::KillZombiesNow();
+    bo2zm::match::HoldAt(held.feet, held.pitch, held.yaw);
+    bo2zm::match::KillZombiesNow();
     const std::string loaded = bo2zm::preset::LoadedMap();
     REXLOG_INFO("[spot] standing at {:.1f} {:.1f} {:.1f}{}, looking pitch {:.1f} yaw {:.1f} ({}; loaded: {})",
                 held.feet[0], held.feet[1], held.feet[2], spot.at_spawn ? " (the spawn point)" : "", held.pitch,
@@ -322,15 +322,15 @@ void StepSpot(double t) {
     if (turned < turn) {
       turned = turn;
       const float yaw = std::remainder(held.yaw + 360.0f * float(turn) / float(turns), 360.0f);
-      bo2zm::cheats::HoldAt(held.feet, held.pitch, yaw);
+      bo2zm::match::HoldAt(held.feet, held.pitch, yaw);
     }
   } else if (step == 1 && turn < turns && t >= kFirstBurst + turn * kBetweenBursts) {
     ++turn;
     if (turn == turns) {
       step = 2;
     }
-    bo2zm::cheats::Spot now;
-    if (bo2zm::cheats::PlayerSpot(now)) {
+    bo2zm::match::Spot now;
+    if (bo2zm::match::PlayerSpot(now)) {
       REXLOG_INFO("[spot] the player is at {:.1f} {:.1f} {:.1f} looking pitch {:.1f} yaw {:.1f} (camera {:.1f} {:.1f} "
                   "{:.1f})", now.feet[0], now.feet[1], now.feet[2], now.angles[0], now.angles[1], now.camera[0],
                   now.camera[1], now.camera[2]);
@@ -348,7 +348,7 @@ void StepSpot(double t) {
                 stamp, turn, turns);
   } else if (step == 2 && t >= Duration()) {
     step = 3;
-    bo2zm::cheats::ReleaseHold();
+    bo2zm::match::ReleaseHold();
   }
 }
 
@@ -646,7 +646,7 @@ void SummarizeSoFar(double seconds) {
   line += part;
 #endif
   // The server's parent script variables (a long test run once ran out of them at a round change).
-  std::snprintf(part, sizeof(part), "; parent script variables %d of 24576", bo2zm::cheats::ScriptParentsInUse());
+  std::snprintf(part, sizeof(part), "; parent script variables %d of 24576", bo2zm::match::ScriptParentsInUse());
   line += part;
   REXLOG_INFO("[benchmark] so far, {:.0f} s of {:.0f}: {}", seconds, Duration(), line);
 }
@@ -730,18 +730,18 @@ void AnnotatePlayer(bool present) {
     const int64_t now = Now();
     if (asked == 0) {
       asked = now;
-      bo2zm::cheats::GoToRound(round);
+      bo2zm::match::GoToRound(round);
       REXLOG_INFO("[benchmark] player in a match: going to round {} first (bo2zm_benchmark_round)", round);
       return;
     }
-    const int shown = bo2zm::cheats::CurrentRound();
+    const int shown = bo2zm::match::CurrentRound();
     if (shown < round && now - asked < int64_t(120e9)) {
       // The request is dropped while the map is still settling (no player actor yet, or its scripts still loading):
       // ask again every 10 s while the game is still on its first round.
       static int64_t last = 0;
       if (shown <= 1 && now - std::max(asked, last) >= int64_t(10e9)) {
         last = now;
-        bo2zm::cheats::GoToRound(round);
+        bo2zm::match::GoToRound(round);
         REXLOG_INFO("[benchmark] still on round {}: asking for round {} again", shown, round);
       }
       return;
@@ -756,7 +756,7 @@ void AnnotatePlayer(bool present) {
   g_start.store(Now() + int64_t(kWait * 1e9), std::memory_order_relaxed);
   REXLOG_INFO("[benchmark] player in a match: the {:.0f} s route starts in {:.0f} s", Duration(), kWait);
   if (ParsedSpot().valid) {
-    bo2zm::cheats::SetStopSpawns(true);  // a still scene: the spot's burst compares frames
+    bo2zm::match::SetStopSpawns(true);  // a still scene: the spot's burst compares frames
     REXLOG_INFO("[spot] the route is a test spot: {} (no zombie spawns from here)", REXCVAR_GET(bo2zm_test_spot));
   }
   if (AbSeconds() > 0) {
@@ -922,8 +922,8 @@ void AnnotateFrame() {
   static double next_round_at = double(next_round_s);
   if (next_round_s > 0 && t >= next_round_at) {
     next_round_at += next_round_s;
-    const int round = bo2zm::cheats::CurrentRound() + 1;
-    bo2zm::cheats::GoToRound(round);
+    const int round = bo2zm::match::CurrentRound() + 1;
+    bo2zm::match::GoToRound(round);
     REXLOG_INFO("[benchmark] {:.0f} s: going to round {} (bo2zm_benchmark_next_round_s)", t, round);
   }
   if (t >= g_next_partial) {

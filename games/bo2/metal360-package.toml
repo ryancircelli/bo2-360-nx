@@ -49,7 +49,7 @@ microphone = "Black Ops II uses the microphone for in-game voice chat."
 entry = "RegisterPackage"
 game_api = 2
 debt = [
-  "Whole BO2 glue (games/bo2/src + core/, GPL-3.0): game menus, cheats, bots, split-screen pads, online/System Link, settings, credits. Game features, not engine fixes; they stay per game by design.",
+  "Whole BO2 glue (games/bo2/src + core/, GPL-3.0): game menus, bots, split-screen pads, online/System Link, settings and credits. The engine patch loader and Guide handle built-in game cheats from external .patch.toml files. Game features, not engine fixes; they stay per game by design.",
   "Native audio, cull, skin, entity and limiter fast paths (bo2zm_native_*.cpp): hand-written host versions of hot guest functions. Core fix: automatic hot-function derivation (DESIGN stage 6).",
   "Sound and job wait hooks (bo2zm_sound_waits.cpp, bo2zm_jobs.cpp): guest threads spinning on each other. Core fix: guest threading model / spin-wait backoff (metal360-core-threading).",
   "bo2zm_crt.cpp memcpy/memset hooks: guest CRT routines replaced by host ones. Core fix: CRT pattern recognition in codegen.",

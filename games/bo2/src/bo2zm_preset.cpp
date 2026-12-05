@@ -63,7 +63,7 @@
 #include <rex/logging.h>
 
 #include "bo2zm_autoexec.h"
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_dvars.h"
 #include "bo2zm_game.h"
 #include "bo2zm_mode.h"
@@ -1354,7 +1354,7 @@ void NoteFirstVisitCompile() {
     g_visit_last = now;
     count = ++g_visit_count;
   }
-  if (count < kVisitRun || !bo2zm::cheats::InMatch()) return;
+  if (count < kVisitRun || !bo2zm::match::InMatch()) return;
   if (count == kVisitRun) REXLOG_INFO("[preset] first visit: the map's graphics are being prepared");
   g_visit_until.store(Ns(now) + 3'000'000'000ll, std::memory_order_relaxed);
   ShowBanner("FIRST VISIT - PREPARING GRAPHICS " + std::to_string(count), 0.0, 3.0);

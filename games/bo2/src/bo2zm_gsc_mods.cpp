@@ -5,7 +5,7 @@
 #include "bo2zm_gsc_bundle.h"
 #include "bo2zm_gsc_plan.h"
 #include "bo2zm_bots.h"
-#include "bo2zm_cheats.h"
+#include "bo2zm_match.h"
 #include "bo2zm_gsc_canonical.h"
 #include "bo2zm_script_manager.h"
 #include "bo2zm_mode.h"
@@ -542,7 +542,7 @@ REX_HOOK_RAW(sub_8252DED0) {
   const auto instance = ctx.r3.u32;
   if (instance == 0) {
     bo2zm::gsc::InvalidateHudProvenance();
-    bo2zm::cheats::BeginMapLoad();
+    bo2zm::match::BeginMapLoad();
   }
   __imp__sub_8252DED0(ctx, base);
   if (instance == 0) {
@@ -565,7 +565,7 @@ REX_HOOK_RAW(sub_8252DED0) {
 REX_HOOK_RAW(sub_823599E8) {
   __imp__sub_823599E8(ctx, base);
   bo2zm::gsc::StartEntry(ctx, base);
-  bo2zm::cheats::EndMapLoad();
+  bo2zm::match::EndMapLoad();
   bo2zm::mod_hud_fit::EndMapLoad();
 }
 

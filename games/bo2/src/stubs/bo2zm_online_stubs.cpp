@@ -47,17 +47,10 @@ void RequestRestart() {}
 bool RestartForScriptChanges() { return false; }
 }  // namespace bo2zm
 
-// Cheat sync (online) and the wait-primitive self-test (needs v0.10 kernel threads): off on v0.11.
+// The wait-primitive self-test needs v0.10 kernel threads; off on v0.11.
 #include <functional>
 #include <string>
-#include "../bo2zm_cheat_sync.h"
 #include "../bo2zm_test_waits.h"
-
-namespace bo2zm::cheat_sync {
-void EveryFrame(PPCContext&, uint8_t*) {}
-bool Forward(int, std::string_view, std::string_view, bool) { return false; }
-void TraceFrame(bool, bool) {}
-}  // namespace bo2zm::cheat_sync
 
 namespace bo2zm::test_waits {
 bool Run(double, const std::function<void(const std::string&)>&) { return false; }
