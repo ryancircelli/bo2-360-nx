@@ -49,6 +49,7 @@ set(BO2ZM_SOURCES
     ${BO2ZM_ROOT}/src/bo2zm_sound_waits.cpp
     ${BO2ZM_ROOT}/src/bo2zm_commands.cpp
     ${BO2ZM_ROOT}/src/bo2zm_match.cpp
+    ${BO2ZM_ROOT}/src/bo2zm_dlc.cpp
     ${BO2ZM_ROOT}/src/bo2zm_dvars.cpp
     ${BO2ZM_ROOT}/src/bo2zm_extras.cpp
     ${BO2ZM_ROOT}/../../core/bo2zm_pc_profiler.cpp

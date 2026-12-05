@@ -13,6 +13,7 @@
 namespace {
 
 std::mutex g_mutex;
+std::filesystem::path g_user_data_root;
 
 std::string Trim(std::string_view text) {
   const size_t first = text.find_first_not_of(" \t\r");
@@ -45,7 +46,17 @@ std::vector<std::pair<std::string, std::string>> ReadAll(const std::filesystem::
 
 std::filesystem::path bo2zm::settings::File() {
   const auto* runtime = rex::Runtime::instance();
-  return runtime ? runtime->user_data_root() / "bo2zm_settings.txt" : std::filesystem::path();
+  auto root = runtime ? runtime->user_data_root() : std::filesystem::path{};
+  if (root.empty()) {
+    std::lock_guard lock(g_mutex);
+    root = g_user_data_root;
+  }
+  return root.empty() ? std::filesystem::path() : root / "bo2zm_settings.txt";
+}
+
+void bo2zm::settings::Configure(std::filesystem::path user_data_root) {
+  std::lock_guard lock(g_mutex);
+  g_user_data_root = std::move(user_data_root);
 }
 
 std::optional<std::string> bo2zm::settings::Get(std::string_view key) {

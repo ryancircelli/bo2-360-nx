@@ -31,7 +31,6 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
-#include <rex/system/online_link.h>
 
 #include "bo2zm_autoexec.h"
 
@@ -75,13 +74,8 @@ REX_HOOK_RAW(sub_82412840) {
   }
   const uint8_t* entry = base + kDlcRecords + record * kDlcRecordSize;
   const uint32_t bit = DlcRecordBit(entry);
-  // The app's online link state is authoritative for this port: preserve the server's license check while the app is
-  // preparing for or hosting/joining an online session, and allow these two maps while the link is idle/failed.
-  const auto online_state = rex::system::online::Current().state;
-  const bool app_online = online_state == rex::system::online::State::kPreparing ||
-                          online_state == rex::system::online::State::kReady;
-  // Preserve the original bit-1 allowance, and include the traced MP map bit 4 alongside Zombies bit 8.
-  if (entry[kDlcMounted] == 0 || (bit != 1 && bit != 4 && bit != 8) || DlcRecordLicense(entry) != 1 || app_online) {
+  // This package has no internet-play path; allow the mounted Nuketown packages with a trial mask offline.
+  if (entry[kDlcMounted] == 0 || (bit != 1 && bit != 4 && bit != 8) || DlcRecordLicense(entry) != 1) {
     return;
   }
   static bool logged[kDlcRecordCount] = {};

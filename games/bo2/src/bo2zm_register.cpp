@@ -25,6 +25,7 @@
 #include "bo2zm_benchmark.h"
 #include "bo2zm_controllers.h"
 #include "bo2zm_debug_options.h"
+#include "bo2zm_extras.h"
 #include "bo2zm_gsc_mods.h"
 #include "bo2zm_lifecycle.h"
 #include "bo2zm_script_manager.h"
@@ -37,6 +38,7 @@
 #include "bo2zm_online.h"
 #include "bo2zm_updates.h"
 #include "bo2zm_test_waits.h"
+#include "bo2zm_settings.h"
 #include "native/bo2zm_native_system.h"
 #include "native/render/bo2zm_graphics_settings.h"
 #include "native/render/bo2zm_native_capture.h"
@@ -176,7 +178,10 @@ void rex::RegisterGame(rex::GameApi& api) {
 
   // The log's level and the profiler's report, from the toml and the saved DEBUG, before logging starts (the quiet
   // log: bo2zm_debug_options.cpp).
-  api.OnConfigLoaded([](rex::GameApp& app) { bo2zm::debug::ConfigureStartup(app.user_data_root()); });
+  api.OnConfigLoaded([](rex::GameApp& app) {
+    bo2zm::settings::Configure(app.user_data_root());
+    bo2zm::debug::ConfigureStartup(app.user_data_root());
+  });
 
   // Clocks and the overlay FPS block, once the toml has been read (Switch; nothing on the PC), then the quiet log's
   // note and the pruning of old logs.
@@ -221,6 +226,8 @@ void rex::RegisterGame(rex::GameApi& api) {
 
   // Mode switches (MP <-> Zombies) relaunch the title; see bo2zm_relaunch.cpp.
   api.OnPostSetup([](rex::GameApp& app) {
+    bo2zm::launch::Configure(app.user_data_root());
+    bo2zm::extras::RegisterGuidePages();
     bo2zm::benchmark::InitializeFactors();
     if (!bo2zm::native::Active()) {
       bo2zm::perf_log::InstallSwapHook(rex::cvar::GetFlagByName("gpu_plugin") == "metal" ? "metal" : "xenos");

@@ -15,6 +15,8 @@ namespace bo2zm::settings {
 
 // The settings file (empty before the runtime exists).
 std::filesystem::path File();
+// Set by the app's config-loaded hook; the v0.11 package runtime has no root accessor.
+void Configure(std::filesystem::path user_data_root);
 
 // The saved value of key, if the file has it.
 std::optional<std::string> Get(std::string_view key);

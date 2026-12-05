@@ -140,7 +140,7 @@ bool Save(std::string_view mod) {
 
 std::filesystem::path Root() {
   const auto override = REXCVAR_GET(bo2zm_gsc_mods_root);
-  return override.empty() ? rex::filesystem::GetExecutableFolder() / "scripts" : std::filesystem::path(override);
+  return override.empty() ? launch::SharedUserRoot() / "scripts" : std::filesystem::path(override);
 }
 bool LegacySizes() { return REXCVAR_GET(bo2zm_gsc_legacy_sizes); }
 bool SupportsCurrentMode() {

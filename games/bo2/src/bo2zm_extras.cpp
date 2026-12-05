@@ -60,6 +60,7 @@
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/runtime.h>
+#include <rex/settings_registry.h>
 
 REXCVAR_DECLARE(std::string, bo2zm_splitscreen_preset);
 REXCVAR_DECLARE(double, bo2zm_splitscreen_model_scale);
@@ -256,15 +257,19 @@ void SetVsync(int on) {
 // Options > Graphics DISPLAY (Mac/PC only): full screen or a window. The fullscreen cvar's change callback
 // (sdk/src/ui/rex_app.cpp) resizes the window at once.
 int WindowMode() {
+  auto setting = rex::GetSettingsRegistry().Find("ui.fullscreen");
+  if (setting) return setting.value()->GetText() == "true" ? 0 : 1;
   return REXCVAR_GET(fullscreen) ? 0 : 1;
 }
 void SetWindowMode(int window) {
-  rex::cvar::SetFlagByName("fullscreen", window ? "false" : "true");
+  (void)rex::GetSettingsRegistry().SetText("ui.fullscreen", window ? "false" : "true");
 }
 
 // Options KEYBOARD AND MOUSE (Mac/PC only): the SDK's keyboard/mouse driver (sdk/src/input/mnk) acts as player 1's
 // controller; the mouse turns the camera while the game window has focus.
 int KeyboardMouse() {
+  auto setting = rex::GetSettingsRegistry().Find("hid.mnk_mode");
+  if (setting) return setting.value()->GetText() == "true" ? 1 : 0;
   return REXCVAR_GET(mnk_mode) ? 1 : 0;
 }
 void SetKeyboardMouse(int on) {
@@ -291,8 +296,8 @@ void SetKeyboardMouse(int on) {
       }
     }
   }
-  rex::cvar::SetFlagByName("mnk_mode", on ? "true" : "false");
-  rex::cvar::SetFlagByName("mnk_mouse", on ? "true" : "false");
+  (void)rex::GetSettingsRegistry().SetText("hid.mnk_mode", on ? "true" : "false");
+  (void)rex::GetSettingsRegistry().SetText("hid.mnk_mouse", on ? "true" : "false");
 }
 
 // Which rows the menu shows: the Switch-only ones (CPU CORES) or the Mac/PC-only ones (DISPLAY, KEYBOARD AND MOUSE).

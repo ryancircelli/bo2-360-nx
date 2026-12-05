@@ -15,10 +15,6 @@ void EveryFrame(PPCContext&, uint8_t*) {}
 bool RunCommand(std::string_view, std::string_view) { return false; }
 }  // namespace bo2zm::name
 
-namespace bo2zm::dlc {
-void EveryFrame(PPCContext&, uint8_t*) {}
-}  // namespace bo2zm::dlc
-
 // Relaunch (mode switch) is off on v0.11 until its kernel dependencies are ported: Zombies only, no restart.
 #include <filesystem>
 #include <vector>
