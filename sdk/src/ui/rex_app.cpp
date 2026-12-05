@@ -896,6 +896,7 @@ constexpr SaveSlot kUndoSlot = {"undo", "Undo Last Load"};
 std::mutex g_state_mutex;
 std::string g_state_status;  // last save/load outcome, shown on the page
 std::atomic<bool> g_state_busy{false};
+std::atomic<bool> g_last_save_forced{false};  // the last save kept a thread running game code: its load may fail
 // state.sp path -> {mtime, CheckSavepointFile result}: the check reads the file, so it runs once per new file.
 std::map<std::string, std::pair<int64_t, std::string>> g_state_checks;
 
@@ -1018,6 +1019,7 @@ void ReXApp::SetupSaveStates() {
       REXLOG_INFO("[save states] save attempt {} hit a held lock; retrying", i + 1);
     }
     if (reply.rfind("ok", 0) != 0) return reply;
+    g_last_save_forced = reply.find(" forced=0") == std::string::npos && reply.find(" forced=") != std::string::npos;
     if (shot) WritePng(dir / "thumb.png", Thumbnail(img, 320));
     else std::filesystem::remove(dir / "thumb.png", ec);
     return {};
@@ -1079,8 +1081,9 @@ void ReXApp::SetupSaveStates() {
                 start([=] {
                   SetStateStatus(fmt::format("saving to {}...", s.name));
                   const std::string err = save_to(s);
-                  SetStateStatus(err.empty() ? fmt::format("saved to {}", s.name)
-                                             : fmt::format("save to {} failed: {}", s.name, err));
+                  SetStateStatus(!err.empty() ? fmt::format("save to {} failed: {}", s.name, err)
+                                 : g_last_save_forced ? fmt::format("saved to {}, but the game was busy: if loading it fails, save again", s.name)
+                                                      : fmt::format("saved to {}", s.name));
                 });
               },
               describe(s, "Save the game as it is now into this slot (replaces what the slot holds)."))

@@ -766,9 +766,10 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
   uint64_t ticks = 0, time_base = 0;
   std::string why;
   int tries = 0;
+  int forced = 0;  // threads saved while running game code (retries ran out): their load may fail
   const auto retry_start = Clock::now();
   g_capture_parked_hook = [&] {
-    threads.clear(), why.clear();
+    threads.clear(), why.clear(), forced = 0;
     if (std::getenv("REX_SAVEPOINT_VERIFY")) {
       auto hs = PageHashes(Runtime::instance()->memory());
       if (FILE* f = std::fopen((path + ".sum").c_str(), "wb")) {
@@ -791,7 +792,16 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
       // with host pointers the load cannot move (BO2's main then called an unregistered function, twice):
       // retry for a moment where every thread sits in a kernel wait; accept the rest after 15 s (by time: one
       // capture of a big game takes seconds, and Forza saving its profile keeps a thread busy for minutes).
-      if (e.empty() && rec.blocked != 1 && tries < 60 && Clock::now() - retry_start < std::chrono::seconds(15)) e = rec.blocked ? "woken in a native wait" : "running in game code";
+      if (e.empty() && rec.blocked != 1) {
+        const char* state = rec.blocked ? "woken in a native wait" : "running in game code";
+        if (tries < 60 && Clock::now() - retry_start < std::chrono::seconds(15)) {
+          e = state;
+        } else {
+          ++forced;
+          REXSYS_WARN("[savepoint] save: thread {:08X} saved while {} after {} tries; this save may not load", t->handle(),
+                      state, tries + 1);
+        }
+      }
       if (!e.empty()) why = fmt::format("thread {:08X}: {}", t->handle(), e);
       threads.push_back(std::move(rec));
     });
@@ -989,9 +999,9 @@ std::string WriteSavepointFile(const std::string& path, int frame) {
   char buf[512];
   std::snprintf(buf, sizeof buf,
                 "ok file frame=%d mb=%llu gpu_pages_kb=%llu capture_ms=%.1f write_ms=%.1f threads=%u guest_threads=%zu "
-                "kernel_kb=%zu tries=%d", frame,
+                "kernel_kb=%zu tries=%d forced=%d", frame,
                 (unsigned long long)(out.bytes >> 20), (unsigned long long)(gpu_pages.size() >> 10), Ms(t0, t1),
-                Ms(t1, t2), st.threads_parked, threads.size(), kernel_len >> 10, tries + 1);
+                Ms(t1, t2), st.threads_parked, threads.size(), kernel_len >> 10, tries + 1, forced);
   REXSYS_INFO("[savepoint] wrote {}: {}", path, buf);
   return buf;
 }
