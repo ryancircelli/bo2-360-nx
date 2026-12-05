@@ -353,7 +353,7 @@ class Sim(unittest.TestCase):
         with patch.object(q, 'set_power_mode', side_effect=lambda mode: set_modes.append(mode) or True):
             d = self.daemon()
             d.tick()
-        self.assertEqual(set_modes, [], 'idle hands-off tick changed the owner's power mode')
+        self.assertEqual(set_modes, [], "idle hands-off tick changed the owner's power mode")
 
     # (a) idle queue with work waiting: a live session must not keep a solo window from opening, ordinary jobs flow
     def test_live_session_does_not_idle_queue(self):
@@ -458,6 +458,36 @@ class Sim(unittest.TestCase):
         d.tick()
         self.assertFalse(d.jobs[ordinary].get('lane_pids'))
         self.assertEqual(d.phase['phase'], 'ord')
+
+    def test_live_hold_defers_solo_pause_until_its_deadline(self):
+        d = self.daemon()
+        live = self.submit(secs=20000, name='live-hold',
+                           cmd=['python3', '-I', '/x/live_session.py', 'sim', '20000', '0'])
+        self.run_for(d, 2)
+        self.assertTrue(d.jobs[live].get('lane'))
+        until = q.set_live_hold(live, 600, self.clock.t)
+        solo = self.submit(secs=10, klass=q.CLASSES['perf'], solo=True, quiet_machine=True, measured=True)
+        d.tick()
+        self.assertEqual(self.state_of(solo), 'queued')
+        self.assertEqual(d.phase['phase'], 'ord')
+        self.assertFalse(d.jobs[live].get('lane_pids'))
+        self.assertEqual(q.live_hold_until(live, self.clock.t), until)
+        with self.assertRaisesRegex(ValueError, 'already has an active hold'):
+            q.set_live_hold(live, 60, self.clock.t)
+        with self.assertRaisesRegex(ValueError, '1 and 600'):
+            q.set_live_hold(live, 601, self.clock.t)
+
+        self.clock.sleep(601)
+        d.tick()
+        self.assertEqual(d.phase['phase'], 'solo')
+        self.assertTrue(d.jobs[live].get('lane_pids'))
+        self.assertEqual(self.state_of(solo), 'running')
+
+    def test_live_hold_cannot_be_started_inside_solo_window(self):
+        self.write_config({})
+        q.wjson(q.STATE, {'phase': {'phase': 'solo'}})
+        with self.assertRaisesRegex(ValueError, 'before the next solo window'):
+            q.set_live_hold('live-job', 60, self.clock.t)
 
     def test_solo_drain_runs_until_thirty_minute_cap(self):
         solo = q.new_phase('solo', 100)

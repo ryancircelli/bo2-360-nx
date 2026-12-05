@@ -32,7 +32,7 @@
   runq bump ID              run a queued job next within its class (ahead of the owner turns)
   runq solo ID on|off       make a queued job solo or not
   runq result ID            print result.txt
-  runq live start|exec|cvar|shot|swap-patch|save|load|status|list|stop ...   a game that stays up while you change it
+  runq live start|exec|cvar|shot|swap-patch|save|load|status|hold|list|stop ... a game that stays up while you change it
                             (runq live help)
   runq install              copy runq, buildq and the boot_test tools to the spool's bin/ (a path that outlives worktrees)
 
@@ -2775,7 +2775,7 @@ class Daemon:
                 shutil.rmtree(os.path.join(j['job']['out'], 'app'), ignore_errors=True)  # our own clone
             if j['job'].get('metal_cache_id'):
                 shutil.rmtree(os.path.join(darwin_user_cache_dir(), j['job']['metal_cache_id']), ignore_errors=True)
-            for suf in ('.json', '.run.json', '.cancel', '.lanestop'):
+            for suf in ('.json', '.run.json', '.cancel', '.lanestop', '.livehold.json'):
                 try:
                     os.unlink(os.path.join(D['running'], jid + suf))
                 except OSError:
@@ -2841,6 +2841,10 @@ class Daemon:
                 continue
             forced = force_cut and not v.get('lane') and not is_solo(v['job']) and not v['job'].get('no_pause')
             if (not v.get('lane') and not forced and not v.get('forced_pause')) or v['killing'] or v.get('idle_stopped'):
+                continue
+            if is_live_session_job(v['job']) and live_hold_until(jid, now):
+                # A short save/load operation can opt this one session out of the next solo pause.
+                # It remains foreground work, so solo admission also treats it as machine occupancy.
                 continue
             f = os.path.join(D['running'], jid + '.lanestop')
             # Live sessions use condition-based control, so repeated pauses are safe. Demoting one
@@ -3058,7 +3062,8 @@ class Daemon:
         solos_w = [j for _, j in qjobs if is_solo(j) and j.get('id') in perf_eligible]
         ords_w = [j for _, j in qjobs if not is_solo(j) and j.get('id') in power_eligible]
         machine_empty_now = not (any(not v.get('lane_pids') and
-                                     (not v.get('lane') or v['job'].get('no_pause'))
+                                     (not v.get('lane') or v['job'].get('no_pause') or
+                                      (is_live_session_job(v['job']) and live_hold_until(v['job']['id'])))
                                      for v in self.jobs.values()) or self.outside)
         # manager 11-30 (runq-ord-window-idle): an ordinary window with an empty machine, solos waiting and no ordinary
         # job it would admit sat idle up to the solo-share floor (8 and 34 min seen). Ordinary jobs that cannot start
@@ -3115,7 +3120,8 @@ class Daemon:
                 self.hist, self.hist_t = history_wall(), time.time()
             solo_waiting = any(is_solo(j) and not adapter_hold_reason(j, self.power_status) for _, j in qjobs)
             machine_empty = not (any(not v.get('lane_pids') and
-                                     (not v.get('lane') or v['job'].get('no_pause'))
+                                     (not v.get('lane') or v['job'].get('no_pause') or
+                                      (is_live_session_job(v['job']) and live_hold_until(v['job']['id'])))
                                      for v in self.jobs.values()) or self.outside)
             hold = self.closing_holder() if self.phase.get('closing') else None
             hold_left = hold['left_s'] if hold else 0.0
@@ -3277,6 +3283,44 @@ def is_live_session_job(job):
     queue sat in a closing window (11-27 04:20: 25 jobs behind one Halo 3 session)."""
     cmd = job.get('cmd') or []
     return any(os.path.basename(str(x)) == 'live_session.py' for x in ([cmd] if isinstance(cmd, str) else cmd))
+
+
+def live_hold_path(jid):
+    return os.path.join(D['running'], jid + '.livehold.json')
+
+
+def live_hold_until(jid, now=None):
+    """Active bounded hold requested by `runq live hold`; expired markers are removed lazily."""
+    path = live_hold_path(jid)
+    rec = rjson(path)
+    try:
+        until = float(rec.get('until', 0) or 0) if isinstance(rec, dict) else 0.0
+    except (TypeError, ValueError):
+        until = 0.0
+    if until <= (time.time() if now is None else now):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return 0.0
+    return until
+
+
+def set_live_hold(jid, seconds, now=None):
+    """Protect one running live session from lane pauses for up to 600 seconds; an active hold cannot be extended."""
+    seconds = int(seconds)
+    if not 1 <= seconds <= 600:
+        raise ValueError('seconds must be between 1 and 600')
+    st = rjson(STATE) or {}
+    phase = st.get('phase') if isinstance(st, dict) else None
+    if isinstance(phase, dict) and phase.get('phase') == 'solo':
+        raise ValueError('cannot start a live hold during a solo window; request it before the next solo window')
+    now = time.time() if now is None else now
+    if live_hold_until(jid, now):
+        raise ValueError('this live session already has an active hold')
+    until = now + seconds
+    wjson(live_hold_path(jid), {'until': until, 'seconds': seconds, 'requested': now})
+    return until
 
 
 def is_lane_est(est_s, c):

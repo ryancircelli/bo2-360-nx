@@ -17,6 +17,27 @@ SIGTERM/SIGKILL of its own pid only. Exit: 0 ended normally, 3 the game died bef
 import argparse, json, os, plistlib, re, shutil, signal, subprocess, sys, time, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_RUNQ_SPOOL = os.path.expanduser('~/Games/Xbox360/bo2-build/runq')
+
+
+def runq_paused_seconds(job_id=None, spool=None):
+    """Read the daemon's persisted lane-pause total for this live job (zero if unavailable)."""
+    job_id = job_id or os.environ.get('RUNQ_JOB')
+    if not job_id:
+        return 0.0
+    spool = spool or os.path.expanduser(os.environ.get('RUNQ_SPOOL', DEFAULT_RUNQ_SPOOL))
+    try:
+        with open(os.path.join(spool, 'state.json')) as f:
+            state = json.load(f)
+        return max(0.0, float((state.get('running') or {}).get(job_id, {}).get('paused_s', 0.0)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
+
+
+def live_active_elapsed(started, paused_at_start, paused_now, now=None):
+    """Elapsed lifetime excluding daemon-recorded pauses; takes simulated timestamps for test coverage."""
+    now = time.monotonic() if now is None else now
+    return max(0.0, now - started - max(0.0, paused_now - paused_at_start))
 
 
 def wjson(path, obj):
@@ -235,10 +256,15 @@ def main():
     state.update(state='ready', ready_at=time.time(), ready_s=round(time.monotonic() - t0, 1), log=latest_log(logs))
     wjson(state_path, state)
     print(f'live_session: ready after {state["ready_s"]} s (pid {proc.pid}, control {control})', flush=True)
+    lifetime_t0 = time.monotonic()
+    paused_at_ready = runq_paused_seconds(state.get('runq_job'))
 
     while alive() and not stopping and not os.path.exists(os.path.join(out, 'stop')):
-        if time.monotonic() - t0 > a.lifetime:
+        paused_now = runq_paused_seconds(state.get('runq_job'))
+        active_s = live_active_elapsed(lifetime_t0, paused_at_ready, paused_now)
+        if active_s > a.lifetime:
             state['reason'] = f'lifetime {a.lifetime:.0f} s reached'
+            state['active_lifetime_s'] = round(active_s, 1)
             break
         time.sleep(0.5)
     died = not alive() and not stopping and not os.path.exists(os.path.join(out, 'stop'))

@@ -185,6 +185,21 @@ def cmd_live(argv):
     if verb == 'status':
         print(json.dumps({**rec, 'job_status': live_job_status(rec['job']), **live_state(rec)}, indent=1))
         return 0
+    if verb == 'hold':
+        if len(rest) != 1:
+            sys.exit('usage: runq live hold NAME SECONDS (1..600; request before the next solo window)')
+        if live_job_status(rec['job']) != 'running':
+            sys.exit(f'runq live: {rec["name"]} must be running to hold it')
+        try:
+            seconds = int(rest[0])
+            until = set_live_hold(rec['job'], seconds)
+        except (ValueError, TypeError) as e:
+            sys.exit(f'runq live hold: {e}')
+        touch = os.path.join(rec['out'], 'last-control')
+        open(touch, 'a').close()
+        os.utime(touch, None)
+        print(f'live {rec["name"]}: solo pause held for {seconds}s (until {time.strftime("%H:%M:%S", time.localtime(until))})')
+        return 0
     if verb == 'exec':
         if not rest:
             sys.exit('usage: runq live exec NAME COMMAND...')
@@ -267,7 +282,7 @@ LIVE_HELP = """runq live: a test game that stays up while you change it (muted, 
   runq live consts NAME FILE|off     live shader constants (lines `ps|vs HASH REG COMPONENT VALUE`), applied within 1 s
   runq live save NAME | load NAME                in-memory save point: save once, load it any number of times
   runq live save NAME SP | load NAME SP          save point file (load: not available yet)
-  runq live status NAME | list | stop NAME"""
+  runq live status NAME | hold NAME SECONDS (1..600) | list | stop NAME"""
 
 
 def live_selftest():
