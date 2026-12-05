@@ -346,6 +346,15 @@ class Sim(unittest.TestCase):
             self.write_config({'paused_until': bad})
             self.assertTrue(q.paused(q.cfg()), bad)
 
+    def test_power_mode_hands_off_when_queue_is_idle(self):
+        """With no job running, hands-off preserves the owner's manually selected power mode."""
+        self.write_config({'power_mode_hands_off': True})
+        set_modes = []
+        with patch.object(q, 'set_power_mode', side_effect=lambda mode: set_modes.append(mode) or True):
+            d = self.daemon()
+            d.tick()
+        self.assertEqual(set_modes, [], 'idle hands-off tick changed the owner's power mode')
+
     # (a) idle queue with work waiting: a live session must not keep a solo window from opening, ordinary jobs flow
     def test_live_session_does_not_idle_queue(self):
         d = self.daemon()
