@@ -169,8 +169,6 @@ local ExtrasPages = {
     {label = "DEBUG", hint = "Help find a bug: debug presets, mark the log, take screenshots.", page = "debug"},
   },
   scripts = {},
-  script_targets = {},
-  script_issues = {},
   debug = {
     title = "DEBUG",
     {section = "REPORTING A BUG"},

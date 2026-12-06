@@ -35,7 +35,6 @@
 #include "bo2zm_online.h"
 #include "bo2zm_preset.h"
 #include "bo2zm_updates.h"
-#include "bo2zm_script_manager.h"
 
 REX_EXTERN(__imp__sub_82402E78);
 
@@ -95,10 +94,6 @@ bool RunOurs(PPCContext& ctx, uint8_t* base, std::string_view command) {
   }
   if (bo2zm::bots::Command(name, argument)) {
     bo2zm::bots::EveryFrame(ctx, base);
-    return true;
-  }
-  if (bo2zm::scripts::Command(name, argument)) {
-    bo2zm::scripts::Publish(ctx, base);
     return true;
   }
   if (name == "bo2zm_update") {
