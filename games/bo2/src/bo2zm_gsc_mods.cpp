@@ -10,7 +10,6 @@
 #include "bo2zm_script_manager.h"
 #include "bo2zm_mode.h"
 #include "bo2zm_guest.h"
-#include "bo2zm_mod_hud_fit.h"
 
 #include <cstring>
 #include <filesystem>
@@ -83,7 +82,6 @@ void InvalidateHudProvenance() {
     std::lock_guard lock(mutex);
     menu_ranges_active = false;
   }
-  bo2zm::mod_hud_fit::BeginEpoch();
 }
 
 std::string CurrentDvar(PPCContext& ctx, uint8_t* base, const char* name) {
@@ -566,7 +564,6 @@ REX_HOOK_RAW(sub_823599E8) {
   __imp__sub_823599E8(ctx, base);
   bo2zm::gsc::StartEntry(ctx, base);
   bo2zm::match::EndMapLoad();
-  bo2zm::mod_hud_fit::EndMapLoad();
 }
 
 // The stock binder returns zero without naming an unresolved export in its

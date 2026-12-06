@@ -165,64 +165,24 @@ local ExtrasPages = {
      page = "scripts"},
     {label = "DEFAULT GAMEMODE", hint = "Choose the mode opened at launch.",
      setting = "default_mode", choices = {"CAMPAIGN", "MULTIPLAYER", "ZOMBIES"}, where = "home", modes = true},
-    {zm = true, label = "LOADING SCREEN VIDEO", hint = "Show a video instead of the loading image.", setting = "loading_video",
-     choices = {"DISABLED", "ENABLED"}},
     {label = "EDIT USERNAME", hint = "Change your player name.", action = "edit_name",
      where = "home", nameHint = true},
-    {label = "KEYBOARD AND MOUSE", hint = "ON: the keyboard and mouse play as player 1: WASD move, mouse looks, left click fires, right click "
-       .. "aims, Space jump, C crouch, R reload/use, 2 weapon swap, G grenade, 1 special grenade, V melee, F sprint, "
-       .. "Return pause, Tab scores. Controllers keep working.", setting = "keyboard", choices = OnOff, platform = "pc"},
-    {label = "EXPERIMENTAL", hint = "Features still being tested.", page = "experimental", platform = "switch"},
     {section = "BUGS"},
     {label = "DEBUG", hint = "Help find a bug: debug presets, mark the log, take screenshots.", page = "debug"},
   },
   scripts = {},
   script_targets = {},
   script_issues = {},
-  experimental = {
-    title = "EXPERIMENTAL",
-    {label = "CPU CORES", hint = "4: the game also uses the Switch's 4th CPU core (faster in busy matches). Works only "
-       .. "when the game is started from a forwarder made in sphaira with CPU Cores: 4. Applies at once. IN USE "
-       .. "shows the cores in use; SWITCHED OFF: the 4th core was overloaded, so the game went back to 3 (pick 4 to "
-       .. "try again).", setting = "cpu_cores", choices = {"3", "4"}},
-    -- A status row: CPU CORES's hint explains it.
-    {label = "IN USE", setting = "cpu_cores_in_use",
-     choices = {"3 CORES", "4 CORES", "3 CORES (NO 4-CORE LAUNCH)", "3 CORES (SWITCHED OFF)"}, status = true},
-  },
   debug = {
     title = "DEBUG",
-    {label = "DEBUG", hint = "OFF: the game plays normally, whatever is picked below (you can still set it up). ON: "
-       .. "the debug options below apply.", setting = "dbg", choices = OnOff},
-    {label = "DEBUG PRESET", hint = "BASIC: nothing extra. VERBOSE: detailed log. GRAPHICS: + safe renderer. "
-       .. "PERFORMANCE: stack profile (next start on). CRASH (or freeze): log and profile. FULL: all. CUSTOM: yours.",
-     setting = "dbg_preset", choices = {"CUSTOM", "BASIC", "VERBOSE", "GRAPHICS", "PERFORMANCE", "CRASH", "FULL"}},
     {section = "REPORTING A BUG"},
     {label = "MARK THE LOG", hint = "Press A when you see a bug: a marked line in the log and a screenshot show us "
        .. "the moment.", action = "mark"},
     {label = "TAKE SCREENSHOT", hint = "Press A to save the screen in sdmc:/switch/bo2zm/captures.",
      action = "screenshot"},
-    {label = "MARK LOCATION", hint = "ON (with DEBUG on) puts MARK LOCATION at the top of the pause menu in a match: "
-       .. "it saves where you stand and look, the map and round, and four screenshots, so we can go back to that "
-       .. "exact spot.", setting = "mark_location", choices = OnOff},
     {label = "BUILD AND LOG FILE", hint = "", infoHint = true, action = "info"},
-    {label = "MAX LOG FILES", hint = "How many logs the game keeps, one per start: each start deletes the older ones. "
-       .. "OFF keeps every log. From the next start, whatever DEBUG is.", setting = "max_logs",
-     choices = {"5", "10", "20", "OFF"}},
     {label = "PURGE DEBUG INFO", hint = "Deletes debug files (logs, screenshots, traces) from the SD card: pick what, "
        .. "see how much, then confirm. Your settings, saves and the game stay.", page = "purge"},
-    {label = "LOG DETAIL", hint = "DETAILED adds the game's debug lines to the log (a bigger file).",
-     setting = "dbg_log", choices = {"NORMAL", "DETAILED"}},
-    {label = "STACK PROFILE", hint = "From the next start, logs/rex/rex_profile.log records where each thread spends "
-       .. "its time. It costs frame rate: turn it off afterwards.", setting = "dbg_profile", choices = OnOff},
-    {section = "GRAPHICS BUGS"},
-    {label = "TEXTURE CHECKS", hint = "FULL rechecks every texture's bytes instead of skipping unchanged ones. Try it "
-       .. "for flickering or out of date textures.", setting = "dbg_textures", choices = {"FAST", "FULL"}},
-    {label = "SHADER CONSTANTS", hint = "FULL copies every shader constant, not only the ones a shader reads. Try it "
-       .. "for wrong colors or lighting.", setting = "dbg_constants", choices = {"FAST", "FULL"}},
-    {label = "GEOMETRY CACHES", hint = "OFF uploads models' vertices and indices again every time. Try it for broken "
-       .. "or stretched models.", setting = "dbg_caches", choices = {"ON", "OFF"}},
-    {label = "SAFE RENDERER", hint = "ON turns the three shortcuts above off at once (slower). If a graphics bug goes "
-       .. "away, tell us.", setting = "dbg_safe", choices = OnOff},
     {label = "RESET DEBUG", hint = "Every debug option back to normal (preset BASIC). CUSTOM keeps your own picks.",
      action = "debug_reset"},
   },
@@ -243,12 +203,12 @@ local ExtrasPages = {
   -- includes it.
 }
 
-local ExtrasHint = "Your username, the loading screen video and debug options."
+local ExtrasHint = "Script loader, start mode, username and debug actions."
 
 -- The pages, in a list: the game's HavokScript pairs() saw no keys in ExtrasPages (observed: a pairs loop over it never
 -- ran), so tables are only walked with ipairs over lists.
 -- Every page of ExtrasPages must be here: only these become menus (state.pageBuilders), so a page left out never opens.
-local PageNames = {"main", "scripts", "script_targets", "script_issues", "experimental", "debug", "purge"}
+local PageNames = {"main", "scripts", "script_targets", "script_issues", "debug", "purge"}
 
 -- What an item looks like on this map: false to leave it out, else its label and hint.
 local function OnThisMap(item, controller)
@@ -321,27 +281,8 @@ local function InfoText()
 end
 
 -- Options > Graphics: the Anaglyph 3D selector becomes this.
-local PresetItem = {
-  label = "GRAPHICS PRESET",
-  hint = "Lower presets trade detail for frame rate. Changing any setting below makes it CUSTOM; picking a preset "
-    .. "sets them all.",
-  setting = "preset", choices = {"LOWEST", "VERY LOW", "LOW", "MEDIUM", "HIGH", "CUSTOM"},
-}
-
--- Options > Graphics: port-wide runtime controls, then each option of the presets (bo2zm_preset.cpp), in its order.
+-- Options > Graphics: each BO2 quality option (bo2zm_preset.cpp), in its order.
 local GraphicsItems = {
-  {label = "SPLIT-SCREEN QUALITY", hint = "The highest graphics level used with more than one local player. SAME "
-     .. "uses the preset above; lower choices reduce detail for every split-screen view.",
-   setting = "split_quality", choices = {"SAME", "LOWEST", "VERY LOW", "LOW", "MEDIUM", "HIGH"}},
-  {label = "TEXTURE STREAMING", hint = "Maximum in-match .ipak read rate. 4 MB/s matches the Switch limit; "
-     .. "UNLIMITED lets the game stream at full speed.",
-   setting = "ipak_rate", choices = {"4 MB/S", "16 MB/S", "UNLIMITED"}},
-  {label = "SPLIT-SCREEN MODEL SCALE", hint = "How much sooner distant models simplify with 3 or 4 players. 1 keeps "
-     .. "the same screen-size detail as one player.",
-   setting = "split_model", choices = {"1X", "1.5X", "2X", "3X", "4X"}},
-  {label = "TEXTURE MEMORY", hint = "The texture cache's soft and hard limits. Larger caches keep more textures "
-     .. "ready instead of loading them again. Changes apply right away.",
-   setting = "texture_memory", choices = {"384 / 768 MB", "768 / 1536 MB", "1536 / 3072 MB", "3072 / 6144 MB"}},
   {label = "TEXTURE DETAIL", hint = "How sharp textures are. Lower uses smaller copies of them.",
    setting = "gfx_texture", choices = {"LOWEST", "LOW", "MEDIUM", "HIGH"}},
   {label = "MODEL DETAIL", hint = "How soon models switch to simpler versions with distance.",
@@ -396,42 +337,6 @@ local EnableProfileGameItem = {
   setting = "profile_on", choices = {"OFF", "ON", "N/A"}, statusChoice = 3,
 }
 
--- Options > Graphics: a frame rate cap, added to the same list.
-local FpsCapItem = {
-  label = "FPS CAP",
-  hint = "The highest frame rate in a match (menus keep the game's own). 60 is the game's own.",
-  setting = "fps_cap", choices = {"30", "60"},
-}
-
--- Options > Graphics: vertical sync (bo2zm_extras.cpp).
-local VsyncItem = {
-  label = "VSYNC",
-  hint = "Each frame waits for the screen to refresh. With FPS CAP 30 the screen paces a steady 30: the smoothest "
-    .. "choice when the game cannot hold 60.",
-  setting = "vsync", choices = OnOff,
-}
-
--- Options > Graphics (Mac/PC): full screen or a window (bo2zm_extras.cpp).
-local WindowItem = {
-  label = "DISPLAY",
-  hint = "FULL SCREEN fills the screen. WINDOW plays in a window you can move and resize. Applies at once.",
-  setting = "window_mode", choices = {"FULL SCREEN", "WINDOW"},
-}
-
--- Options > Graphics: whether the preset stays in the top-right corner, added after the cap.
-local ShowPresetItem = {
-  label = "SHOW PRESET",
-  hint = "Shows the graphics preset in the top-right corner, and on the Switch the CPU cores in use (3 or 4). "
-    .. "Disabled, the preset only shows briefly when the button combination changes it.",
-  setting = "show_preset", choices = {"DISABLED", "ENABLED"},
-}
-
--- Options > Graphics: the frame counter (it was in Extras), added after the preset's.
-local FpsCounterItem = {
-  label = "FPS COUNTER",
-  hint = "Shows the frames per second in the top-left corner.",
-  setting = "fps", choices = OnOff,
-}
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Helpers
@@ -992,7 +897,7 @@ end
 state.pageBuilders = {}  -- {menu name, builder} for each page
 for _, page in ipairs(PageNames) do
   if state.zombies() or page == "main" or page == "scripts" or page == "script_targets" or page == "script_issues"
-      or page == "experimental" or page == "debug" or page == "purge" then
+      or page == "debug" or page == "purge" then
     table.insert(state.pageBuilders, {PageMenuName(page), PageBuilder(page)})
   end
 end
@@ -1000,7 +905,7 @@ end
 -- An EXTRAS button in a menu's button list. priority: where it goes (the list keeps its buttons in priority order,
 -- a new one after those with the same priority).
 local function AddExtrasButton(menu, priority)
-  local hint = state.zombies() and ExtrasHint or "Your username, experimental features and debug options."
+  local hint = state.zombies() and ExtrasHint or "Script loader, start mode, username and debug actions."
   local button = menu.buttonList:addButton("EXTRAS", hint, priority)
   button:setActionEventName("bo2zm_open_extras")
   menu:registerEventHandler("bo2zm_open_extras", Protect(function(self, event)
@@ -1019,11 +924,7 @@ end
 -- RESTART can run ("bo2zm_update install": the game relaunches, and its start downloads the update with a progress bar
 -- on the start-up screen). B leaves at any step but the restart itself ("bo2zm_update cancel" forgets a pending check).
 --
--- The credits line ("Ported by: AlvaroEPena" with GitHub's mark, bo2zm_credits.cpp) is drawn by the program over the
--- home menu, not by the menus: "bo2zm_credits 1" while the home menu is up with nothing over it (again every half
--- second, so it goes away by itself if the menus are reset), 0 as soon as a popup covers it (the game's
--- occlusion_change event, ui/t6/codmenu.lua: CoD.Menu.setOccludedMenu sends it with occluded = true, and again with
--- false when the popup closes) or it closes (LOCAL, OPTIONS).
+
 ---------------------------------------------------------------------------------------------------------------------
 -- Only these two are used further down (the top level's locals are limited: see the top of the file).
 local AddUpdatesButton, TrackCredits
@@ -1261,24 +1162,7 @@ do
     end))
   end
 
-  function TrackCredits(menu)
-    local function Send(shown)
-      Engine.ExecNow(0, "bo2zm_credits " .. (shown and "1" or "0"))
-    end
-    menu:addElement(LUI.UITimer.new(500, "bo2zm_credits_beat", false))
-    menu:registerEventHandler("bo2zm_credits_beat", Protect(function(self, event)
-      Send(not self.occludedBy)
-    end))
-    OnEvent(menu, "occlusion_change", function(self, event)
-      Send(not event.occluded)
-    end, true)
-    local close = menu.close
-    menu.close = function(self, ...)
-      Safely(Send, false)
-      return close(self, ...)
-    end
-    Send(not menu.occludedBy)
-  end
+
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1602,7 +1486,6 @@ local function PatchMainMenu(menu, controller)
 
   AddExtrasButton(menu, 4)
   AddUpdatesButton(menu)
-  TrackCredits(menu)
 
   -- The home menu's Back is CoD.MainMenu.Back. The System Link flyout takes B while it is open
   -- (CoD.MainMenu.OpenSystemLinkFlyout registers CloseSystemLinkFlyout and adds its own Back prompt); closing it
@@ -2038,9 +1921,8 @@ local function WrapLobbyPopulate(original)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- Options > Graphics, in the front end and in a match (ui/t6/graphicssettingsoptions.lua): only BRIGHTNESS and DRAW
--- CROSSHAIR stay; the Anaglyph 3D selector becomes GRAPHICS PRESET, followed by each graphics option (a change makes
--- the preset CUSTOM) and the display settings. The program saves them and shows the preset in the top-right note.
+-- Options > Graphics, in the front end and in a match (ui/t6/graphicssettingsoptions.lua): the game's controls stay;
+-- the BO2 quality options and map profiles follow. Port-wide settings are in the Guide.
 ---------------------------------------------------------------------------------------------------------------------
 local function PatchGraphicsSettings(menu, controller)
   CloseField(menu, "safeAreaButton")
@@ -2052,18 +1934,6 @@ local function PatchGraphicsSettings(menu, controller)
 
   local preset = menu.anaglyphButton
   if preset then
-    preset:setLabel(PresetItem.label)
-    preset.hintText = PresetItem.hint
-    preset.m_dvarName = ItemDvar(PresetItem)
-    preset:clearChoices()
-    preset.m_currentChoice = nil
-    preset.m_lastChoice = nil
-    preset.currentValue = preset:getCurrentValue()
-    AddChoices(menu, preset, controller, PresetItem)
-    if preset.disabled then
-      preset.disabled = nil
-      preset:animateToState("default")
-    end
     local list = preset:getParent()
     if list and list.addDvarLeftRightSelector and not menu.bo2zmAdded then
       menu.bo2zmAdded = true
@@ -2083,12 +1953,6 @@ local function PatchGraphicsSettings(menu, controller)
           Add(item)
         end
       end
-      AddHeading(list, "DISPLAY")
-      Add(FpsCapItem)
-      Add(VsyncItem)
-      if UIExpression.DvarString(nil, "bo2zm_platform_ui") == "pc" then Add(WindowItem) end
-      Add(ShowPresetItem)
-      Add(FpsCounterItem)
       -- The map profile's two selectors go above everything else (Zombies' maps only).
       if list.addElementToTop and list.removeElement then
         local top = {}
@@ -2304,7 +2168,7 @@ end
 -- Only these three are used further down (the top level's locals are limited: see the top of the file).
 local PatchCampaignMenu, PatchCampaignPause, WrapCampaignPauseAddButton
 do
-  local CampaignExtrasHint = "Your username, experimental features and debug options."
+  local CampaignExtrasHint = "Script loader, start mode, username and debug actions."
 
   local function OpenExtrasOn(menu)
     menu:registerEventHandler("bo2zm_open_extras", Protect(function(self, event)

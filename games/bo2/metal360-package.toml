@@ -40,6 +40,151 @@ metal_occlusion_real = true
 metal_vsync_phase_lock = true
 metal_present_drawables = 2
 
+[guide]
+[[guide.pages]]
+title = "Black Ops II"
+description = "Graphics, display, controls and split-screen options."
+
+[[guide.pages.settings]]
+label = "Graphics Preset"
+cvar = "bo2zm.preset"
+type = "choice"
+choices = ["lowest", "very_low", "low", "medium", "high", "custom"]
+labels = ["Lowest", "Very Low", "Low", "Medium", "High", "Custom"]
+
+[[guide.pages.settings]]
+label = "FPS Counter"
+cvar = "bo2zm.fps"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "FPS Cap"
+cvar = "bo2zm.fps_cap"
+type = "choice"
+choices = ["30", "60"]
+labels = ["30 FPS", "60 FPS"]
+
+[[guide.pages.settings]]
+label = "Vertical Sync"
+cvar = "bo2zm.vsync"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Window Mode"
+cvar = "ui.fullscreen"
+type = "choice"
+choices = ["true", "false"]
+labels = ["Full Screen", "Window"]
+
+[[guide.pages.settings]]
+label = "Loading Video"
+cvar = "bo2zm.loading_video"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Split-Screen Quality"
+cvar = "bo2zm.split_quality"
+type = "choice"
+choices = ["same", "lowest", "very_low", "low", "medium", "high"]
+labels = ["Same as Graphics Preset", "Lowest", "Very Low", "Low", "Medium", "High"]
+
+[[guide.pages.settings]]
+label = "Split-Screen Model Scale"
+cvar = "bo2zm.split_model"
+type = "choice"
+choices = ["1", "1.5", "2", "3", "4"]
+labels = ["100%", "150%", "200%", "300%", "400%"]
+
+[[guide.pages.settings]]
+label = "Texture Streaming Rate"
+cvar = "bo2zm.ipak_rate"
+type = "choice"
+choices = ["4", "16", "0"]
+labels = ["4 MB/s", "16 MB/s", "Unlimited"]
+
+[[guide.pages.settings]]
+label = "Texture Memory"
+cvar = "bo2zm.texture_memory"
+type = "choice"
+choices = ["384", "768", "1536", "3072"]
+labels = ["384 MB", "768 MB", "1536 MB", "3072 MB"]
+
+[[guide.pages.settings]]
+label = "Keyboard and Mouse"
+cvar = "bo2zm.keyboard"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Show Preset"
+cvar = "bo2zm.show_preset"
+type = "toggle"
+
+[[guide.pages]]
+title = "Black Ops II Debug"
+description = "Debug settings for BO2."
+
+[[guide.pages.settings]]
+label = "Debug"
+cvar = "bo2zm.dbg"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Debug Preset"
+cvar = "bo2zm.dbg_preset"
+type = "choice"
+choices = ["custom", "basic", "verbose", "graphics", "performance", "crash", "full"]
+labels = ["Custom", "Basic", "Verbose", "Graphics", "Performance", "Crash", "Full"]
+
+[[guide.pages.settings]]
+label = "Mark Location"
+cvar = "bo2zm.mark_location"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Texture Checks"
+cvar = "bo2zm.dbg_textures"
+type = "choice"
+choices = ["fast", "full"]
+labels = ["Fast", "Full"]
+
+[[guide.pages.settings]]
+label = "Shader Constant Checks"
+cvar = "bo2zm.dbg_constants"
+type = "choice"
+choices = ["fast", "full"]
+labels = ["Fast", "Full"]
+
+[[guide.pages.settings]]
+label = "Renderer Cache Checks"
+cvar = "bo2zm.dbg_caches"
+type = "choice"
+choices = ["on", "off"]
+labels = ["On", "Off"]
+
+[[guide.pages.settings]]
+label = "Safe Renderer"
+cvar = "bo2zm.dbg_safe"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Log Detail"
+cvar = "bo2zm.dbg_log"
+type = "choice"
+choices = ["normal", "detailed"]
+labels = ["Normal", "Detailed"]
+
+[[guide.pages.settings]]
+label = "Stack Profile"
+cvar = "bo2zm.dbg_profile"
+type = "toggle"
+
+[[guide.pages.settings]]
+label = "Maximum Log Files"
+cvar = "bo2zm.max_logs"
+type = "choice"
+choices = ["5", "10", "20", "off"]
+labels = ["5", "10", "20", "Off"]
+
 [app]
 bundle_name = "Black Ops II"
 bundle_id_suffix = "bo2"

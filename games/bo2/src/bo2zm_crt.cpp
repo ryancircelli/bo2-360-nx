@@ -25,10 +25,6 @@
 #include <rex/memory/mapped_ptr.h>
 
 #include "bo2zm_page_writes.h"
-#if !defined(BO2_GAME_CAMPAIGN)
-#include "bo2zm_mod_hud_fit.h"
-#endif
-
 namespace {
 
 inline uint8_t* Host(uint8_t* base, uint32_t guest) {
@@ -41,17 +37,7 @@ inline uint8_t* Host(uint8_t* base, uint32_t guest) {
 inline void Move(PPCContext& ctx, uint8_t* base) {
   const uint32_t n = ctx.r5.u32;
   if (n != 0) [[likely]] {
-#if !defined(BO2_GAME_CAMPAIGN)
-    if ((n == 124 && bo2zm::mod_hud_fit::IsCopySite(uint32_t(ctx.lr))) ||
-        (n == 10760 && (bo2zm::mod_hud_fit::IsUnknownPsCopySite(uint32_t(ctx.lr)) ||
-                        bo2zm::mod_hud_fit::IsBulkPsCopySite(uint32_t(ctx.lr))))) [[unlikely]]
-      bo2zm::mod_hud_fit::BeforeCopy(ctx, base);
-#endif
     std::memmove(Host(base, ctx.r3.u32), Host(base, ctx.r4.u32), n);
-#if !defined(BO2_GAME_CAMPAIGN)
-    if (n == 124 && bo2zm::mod_hud_fit::IsCopySite(uint32_t(ctx.lr))) [[unlikely]]
-      bo2zm::mod_hud_fit::AfterCopy(ctx, base);
-#endif
     bo2zm::page_writes::MarkGuest(ctx.r3.u32, n);
   }
 }

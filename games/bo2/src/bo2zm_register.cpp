@@ -226,7 +226,7 @@ void rex::RegisterGame(rex::GameApi& api) {
   // Mode switches (MP <-> Zombies) relaunch the title; see bo2zm_relaunch.cpp.
   api.OnPostSetup([](rex::GameApp& app) {
     bo2zm::launch::Configure(app.user_data_root());
-    bo2zm::extras::RegisterGuidePages();
+    bo2zm::extras::RegisterSettingsBridge();
     bo2zm::benchmark::InitializeFactors();
     if (!bo2zm::native::Active()) {
       bo2zm::perf_log::InstallSwapHook(rex::cvar::GetFlagByName("gpu_plugin") == "metal" ? "metal" : "xenos");

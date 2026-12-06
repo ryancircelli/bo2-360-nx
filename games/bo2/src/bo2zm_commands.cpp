@@ -9,7 +9,6 @@
 //   bo2zm_edit_name                               EDIT USERNAME's text input (bo2zm_name.cpp)
 //   bo2zm_online <host|join|cancel|off>           internet play from the home menu (bo2zm_online.cpp)
 //   bo2zm_update <check|cancel|install>           the home screen's CHECK FOR UPDATES (bo2zm_updates.cpp)
-//   bo2zm_credits <0|1>                           the home screen's credits line shown or not (bo2zm_credits.cpp)
 //   bo2zm_log <text>                              writes "[lua] text" to the log (menu diagnostics)
 //
 // The game runs console text through sub_82402E78(..., text in r6): commands from configs, the menus' Engine.ExecNow
@@ -31,7 +30,6 @@
 #include "bo2zm_match.h"
 #include "bo2zm_controllers.h"
 #include "bo2zm_bots.h"
-#include "bo2zm_credits.h"
 #include "bo2zm_extras.h"
 #include "bo2zm_name.h"
 #include "bo2zm_online.h"
@@ -105,10 +103,6 @@ bool RunOurs(PPCContext& ctx, uint8_t* base, std::string_view command) {
   }
   if (name == "bo2zm_update") {
     bo2zm::updates::Command(argument);
-    return true;
-  }
-  if (name == "bo2zm_credits") {
-    bo2zm::credits::SetShown(argument == "1");
     return true;
   }
   if (name == "bo2zm_preset") {

@@ -39,7 +39,6 @@ set(BO2ZM_SOURCES
     ${BO2ZM_ROOT}/src/bo2zm_autoexec.cpp
     ${BO2ZM_ROOT}/src/stubs/bo2zm_online_stubs.cpp
     ${BO2ZM_ROOT}/src/bo2zm_gsc_mods.cpp
-    ${BO2ZM_ROOT}/src/bo2zm_mod_hud_fit.cpp
     ${BO2ZM_ROOT}/src/bo2zm_script_manager.cpp
     ${BO2ZM_ROOT}/src/bo2zm_bots.cpp
     ${BO2ZM_ROOT}/src/bo2zm_launch_options.cpp
@@ -87,8 +86,6 @@ set(BO2ZM_SOURCES
     ${BO2ZM_ROOT}/src/native/bo2zm_native_driver.cpp
     ${BO2ZM_ROOT}/src/native/bo2zm_native_module.cpp
     ${BO2ZM_ROOT}/src/bo2zm_switch.cpp
-    # The home screen's credits line, drawn over the menu.
-    ${BO2ZM_ROOT}/src/bo2zm_credits.cpp
     # PC diagnostics: who writes a range of guest memory (bo2zm_debug_watch_volume).
     ${BO2ZM_ROOT}/src/bo2zm_debug_watch.cpp
     # The lighting volume's writer hooked: the renderer takes its marks instead of hashing the volume.
@@ -343,16 +340,6 @@ if(BO2ZM_UI_LUA_TOP_LOCAL_COUNT GREATER 80)
 endif()
 configure_file("${BO2ZM_ROOT}/src/ui/bo2zm_ui_lua.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/generated_ui/bo2zm_ui_lua.h" @ONLY)
-# The home screen's credits line (games/bo2/src/ui/credits, drawn by tools/make_credits.py) goes into the program as the bytes of
-# its two PNG images; bo2zm_credits.cpp decodes them.
-foreach(_bo2zm_lines 720 1080)
-    set(_bo2zm_png "${BO2ZM_ROOT}/src/ui/credits/credits_${_bo2zm_lines}.png")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bo2zm_png}")
-    file(READ "${_bo2zm_png}" _bo2zm_hex HEX)
-    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," BO2ZM_CREDITS_${_bo2zm_lines} "${_bo2zm_hex}")
-endforeach()
-configure_file("${BO2ZM_ROOT}/src/ui/credits/bo2zm_credits_png.h.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/generated_ui/bo2zm_credits_png.h" @ONLY)
 target_include_directories(${BO2ZM_TARGET} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated_ui")
 
 # The title manifest (games/bo2/game.toml), compiled in as rex::kGameManifest.

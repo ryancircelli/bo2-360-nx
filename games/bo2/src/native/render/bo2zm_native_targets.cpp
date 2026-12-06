@@ -36,7 +36,6 @@
 
 #include "bo2zm_graphics_settings.h"
 #include "../../bo2zm_preset.h"  // the preset note on the output
-#include "../../bo2zm_credits.h"  // the home screen's credits line on the output
 #include "../../bo2zm_perf_log.h"  // bo2zm_perf_log: GPU time per frame, GPU name
 
 #include <rex/cvar.h>
@@ -538,7 +537,6 @@ namespace shaders {
 // The same sampling as guest_output_bilinear_ps with the game's gamma ramp
 // (shaders/bo2zm_output_gamma_ramp.frag).
 #include "shaders/bo2zm_output_gamma_ramp_ps.h"
-#include "shaders/bo2zm_credits_ps.h"  // The home screen's credits line (bo2zm_credits.cpp)
 #include "shaders/bo2zm_volume_gather_cs.h"  // TextureResolved3D in one dispatch (bo2zm_native_volume_gather)
 #include "../shaders/bo2zm_resolve_copy_ps.h"
 }  // namespace shaders
@@ -892,15 +890,6 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
       if (p != VK_NULL_HANDLE) dfn_.vkDestroyPipeline(device_, p, nullptr);
     }
     if (fs_ramp_ != VK_NULL_HANDLE) dfn_.vkDestroyShaderModule(device_, fs_ramp_, nullptr);
-    // The credits line
-    if (credits_.pipeline != VK_NULL_HANDLE) dfn_.vkDestroyPipeline(device_, credits_.pipeline, nullptr);
-    if (credits_.fs != VK_NULL_HANDLE) dfn_.vkDestroyShaderModule(device_, credits_.fs, nullptr);
-    if (credits_.pool != VK_NULL_HANDLE) dfn_.vkDestroyDescriptorPool(device_, credits_.pool, nullptr);
-    if (credits_.view != VK_NULL_HANDLE) dfn_.vkDestroyImageView(device_, credits_.view, nullptr);
-    if (credits_.image != VK_NULL_HANDLE) dfn_.vkDestroyImage(device_, credits_.image, nullptr);
-    if (credits_.memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, credits_.memory, nullptr);
-    if (credits_.staging != VK_NULL_HANDLE) dfn_.vkDestroyBuffer(device_, credits_.staging, nullptr);
-    if (credits_.staging_memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, credits_.staging_memory, nullptr);
     for (OutputRamp& ramp : ramps_output_) {
       if (ramp.buffer != VK_NULL_HANDLE) dfn_.vkDestroyBuffer(device_, ramp.buffer, nullptr);
       if (ramp.guest_memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, ramp.guest_memory, nullptr);
@@ -1408,153 +1397,6 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
       }
     }
     return pipeline;
-  }
-
-  // The home screen's credits line (bo2zm_credits.cpp): its picture as an image, a descriptor set of the
-  // output pass's layout (the image at 0, the pass's sampler at 1; 2 unused) and a pipeline that blends it over the
-  // output, made the first time it shows. false: not available (logged once, never tried again).
-  bool CreditsReady() {
-    Credits& c = credits_;
-    if (c.pipeline != VK_NULL_HANDLE || c.failed) {
-      return !c.failed;
-    }
-    c.failed = true;  // until everything below is made
-    const bo2zm::credits::Picture* picture = bo2zm::credits::Images();
-    if (!picture) {
-      return false;
-    }
-    VkImageCreateInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = VK_FORMAT_R8G8B8A8_UNORM;
-    info.extent = {picture->width, picture->height, 1};
-    info.mipLevels = 1;
-    info.arrayLayers = 1;
-    info.samples = VK_SAMPLE_COUNT_1_BIT;
-    info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!rex::gpu::vulkan::objects::CreateDedicatedAllocationImage(
-            vulkan_device_, info, rex::gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, c.image, c.memory)) {
-      REXLOG_ERROR("[native] credits: could not create the image: no credits line");
-      return false;
-    }
-    VkImageViewCreateInfo info_view{};
-    info_view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    info_view.image = c.image;
-    info_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    info_view.format = VK_FORMAT_R8G8B8A8_UNORM;
-    info_view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (dfn_.vkCreateImageView(device_, &info_view, nullptr, &c.view) != VK_SUCCESS) {
-      REXLOG_ERROR("[native] credits: could not create the image view: no credits line");
-      return false;
-    }
-    // The picture's bytes, copied into the image by the first output that draws it (RecordCreditsUpload).
-    uint32_t type = 0;
-    void* mapped = nullptr;
-    if (!rex::gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-            vulkan_device_, picture->rgba.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            rex::gpu::vulkan::objects::MemoryPurpose::kUpload, c.staging, c.staging_memory, &type) ||
-        dfn_.vkMapMemory(device_, c.staging_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
-      REXLOG_ERROR("[native] credits: could not create the upload buffer: no credits line");
-      return false;
-    }
-    std::memcpy(mapped, picture->rgba.data(), picture->rgba.size());
-    rex::gpu::vulkan::objects::FlushMappedMemoryRange(vulkan_device_, c.staging_memory, type);
-    dfn_.vkUnmapMemory(device_, c.staging_memory);
-    const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
-                                           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
-    VkDescriptorPoolCreateInfo info_pool{};
-    info_pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    info_pool.maxSets = 1;
-    info_pool.poolSizeCount = 3;
-    info_pool.pPoolSizes = sizes;
-    VkDescriptorSetAllocateInfo reserve{};
-    reserve.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    reserve.descriptorSetCount = 1;
-    reserve.pSetLayouts = &layout_descriptors_;
-    if (dfn_.vkCreateDescriptorPool(device_, &info_pool, nullptr, &c.pool) != VK_SUCCESS ||
-        (reserve.descriptorPool = c.pool, dfn_.vkAllocateDescriptorSets(device_, &reserve, &c.set)) != VK_SUCCESS) {
-      REXLOG_ERROR("[native] credits: could not get a descriptor set: no credits line");
-      return false;
-    }
-    VkDescriptorImageInfo info_image{};
-    info_image.imageView = c.view;
-    info_image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = c.set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    write.pImageInfo = &info_image;
-    dfn_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
-    VkShaderModuleCreateInfo module_info{};
-    module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    module_info.codeSize = sizeof(shaders::bo2zm_credits_ps);
-    module_info.pCode = shaders::bo2zm_credits_ps;
-    if (dfn_.vkCreateShaderModule(device_, &module_info, nullptr, &c.fs) != VK_SUCCESS) {
-      REXLOG_ERROR("[native] credits: could not create the shader: no credits line");
-      return false;
-    }
-    c.pipeline = CreatePipelineOutput(c.fs, nullptr, VK_NULL_HANDLE, true);
-    if (c.pipeline == VK_NULL_HANDLE) {
-      REXLOG_ERROR("[native] credits: could not create the pipeline: no credits line");
-      return false;
-    }
-    c.failed = false;
-    REXLOG_INFO("[native] credits: ready ({} x {} picture)", picture->width, picture->height);
-    return true;
-  }
-
-  // The picture into the credits image, in the output's command buffer before its pass (once).
-  void RecordCreditsUpload(VkCommandBuffer commands) {
-    const bo2zm::credits::Picture* picture = bo2zm::credits::Images();
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = credits_.image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    dfn_.vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
-                              nullptr, 0, nullptr, 1, &barrier);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {picture->width, picture->height, 1};
-    dfn_.vkCmdCopyBufferToImage(commands, credits_.staging, credits_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                                &region);
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    dfn_.vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
-                              nullptr, 0, nullptr, 1, &barrier);
-    credits_.uploaded = true;
-  }
-
-  // The credits line over the output, inside its pass, after the image.
-  void DrawCredits(VkCommandBuffer commands, const bo2zm::credits::Placement& place, uint32_t width,
-                   uint32_t height) {
-    const uint32_t* rect = bo2zm::credits::Images()->rects[place.image];
-    dfn_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, credits_.pipeline);
-    dfn_.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_pipeline_, 0, 1, &credits_.set, 0,
-                                 nullptr);
-    const float rectangle[4] = {-1.0f + 2.0f * float(place.x) / float(width),
-                                -1.0f + 2.0f * float(place.y) / float(height), 2.0f * float(rect[2]) / float(width),
-                                2.0f * float(rect[3]) / float(height)};
-    dfn_.vkCmdPushConstants(commands, layout_pipeline_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(rectangle), rectangle);
-    const struct {
-      int32_t origin[2];
-      int32_t source[2];
-      float alpha;
-    } constants = {{place.x, place.y}, {int32_t(rect[0]), int32_t(rect[1])}, place.alpha};
-    dfn_.vkCmdPushConstants(commands, layout_pipeline_, VK_SHADER_STAGE_FRAGMENT_BIT, 16, sizeof(constants),
-                            &constants);
-    dfn_.vkCmdDraw(commands, 4, 1, 0, 0);
   }
 
   bool FrontTraceLine() {
@@ -7150,19 +6992,12 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     write.pImageInfo = &info_image;
     dfn_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
-    // The home screen's credits line (bo2zm_credits.cpp), while the menu shows it.
-    bo2zm::credits::Placement credits{};
-    const bool draw_credits = bo2zm::credits::Place(width, height, credits) && CreditsReady();
-
     dfn_.vkResetCommandPool(device_, pools_output_[s], 0);
     VkCommandBufferBeginInfo start{};
     start.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     start.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (dfn_.vkBeginCommandBuffer(commands_output_[s], &start) != VK_SUCCESS) {
       return false;
-    }
-    if (draw_credits && !credits_.uploaded) {
-      RecordCreditsUpload(commands_output_[s]);
     }
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -7238,9 +7073,6 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     dfn_.vkCmdPushConstants(commands_output_[s], layout_pipeline_, VK_SHADER_STAGE_FRAGMENT_BIT, 16,
                             sizeof(bilinear), &bilinear);
     dfn_.vkCmdDraw(commands_output_[s], 4, 1, 0, 0);
-    if (draw_credits) {
-      DrawCredits(commands_output_[s], credits, width, height);
-    }
     dfn_.vkCmdEndRenderPass(commands_output_[s]);
     if (since_target) {
       // And nothing submitted later (the next frame draws and clears that image again) writes it before the
@@ -7507,20 +7339,6 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
   std::array<VkPipeline, 8> pipelines_ramp_{};
   std::array<bool, 8> pipelines_ramp_failed_{};
   bool warned_ramp_bilinear_ = false;
-  // The home screen's credits line (CreditsReady).
-  struct Credits {
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkBuffer staging = VK_NULL_HANDLE;
-    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    VkShaderModule fs = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    bool uploaded = false;
-    bool failed = false;
-  } credits_;
   // The game's ramp in 10 bits (red, green, blue). Until the game loads its own, the identity the SDK starts
   // with (i * 1023 / 255).
   std::array<std::array<uint16_t, 3>, 256> ramp_game_ = [] {

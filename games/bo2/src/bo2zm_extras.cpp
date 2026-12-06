@@ -61,6 +61,7 @@
 #include <rex/platform.h>
 #include <rex/runtime.h>
 #include <rex/settings_registry.h>
+#include <rex/setting.h>
 
 REXCVAR_DECLARE(std::string, bo2zm_splitscreen_preset);
 REXCVAR_DECLARE(double, bo2zm_splitscreen_model_scale);
@@ -409,6 +410,42 @@ constexpr Option kOptions[] = {
     {"purge_tier", nullptr, kPurgeTiers, 4, bo2zm::debug::PurgeTier, bo2zm::debug::SetPurgeTier},
     {"show_preset", "show_preset", kOffOn, 2, ShowPreset, SetShowPreset},
 };
+class GuideSettings final : public rex::SettingOwner {
+ public:
+  GuideSettings() : rex::SettingOwner("bo2zm") {}
+  REX_SETTING(bool, fps, false, "Show the frame rate in the corner.");
+  REX_SETTING(std::string, fps_cap, "60", "Limit matches to 60 or 30 frames per second.",
+              rex::Allowed{"30", "60"});
+  REX_SETTING(bool, vsync, false, "Wait for the display before showing each frame.");
+  REX_SETTING(bool, loading_video, true, "Play the video behind supported loading screens.");
+  REX_SETTING(std::string, split_quality, "same", "Graphics preset used in split-screen.",
+              rex::Allowed{"same", "lowest", "very_low", "low", "medium", "high"});
+  REX_SETTING(std::string, split_model, "1", "Model detail scale in split-screen.",
+              rex::Allowed{"1", "1.5", "2", "3", "4"});
+  REX_SETTING(std::string, ipak_rate, "16", "How fast textures stream in.", rex::Allowed{"4", "16", "0"});
+  REX_SETTING(std::string, texture_memory, "1536", "Memory given to streamed textures.",
+              rex::Allowed{"384", "768", "1536", "3072"});
+  REX_SETTING(bool, keyboard, false, "Play with the keyboard and mouse.");
+  REX_SETTING(bool, show_preset, true, "Show the active split-screen preset.");
+  REX_SETTING(std::string, preset, "high", "Graphics preset for one local player.",
+              rex::Allowed{"lowest", "very_low", "low", "medium", "high", "custom"});
+  REX_SETTING(bool, dbg, false, "Enable the BO2 debug options.");
+  REX_SETTING(std::string, dbg_preset, "basic", "Select the BO2 debug preset.",
+              rex::Allowed{"custom", "basic", "verbose", "graphics", "performance", "crash", "full"});
+  REX_SETTING(bool, mark_location, false, "Mark the current location in the log.");
+  REX_SETTING(std::string, dbg_textures, "fast", "Texture check detail.", rex::Allowed{"fast", "full"});
+  REX_SETTING(std::string, dbg_constants, "fast", "Shader constant check detail.", rex::Allowed{"fast", "full"});
+  REX_SETTING(std::string, dbg_caches, "on", "Enable renderer cache checks.", rex::Allowed{"on", "off"});
+  REX_SETTING(bool, dbg_safe, false, "Use the conservative renderer path.");
+  REX_SETTING(std::string, dbg_log, "normal", "Log detail.", rex::Allowed{"normal", "detailed"});
+  REX_SETTING(bool, dbg_profile, false, "Capture stack profiles.");
+  REX_SETTING(std::string, max_logs, "5", "Maximum saved log files.", rex::Allowed{"5", "10", "20", "off"});
+};
+
+GuideSettings g_guide_settings;
+std::vector<rex::ScopeGuard> g_guide_setting_watches;
+bool g_guide_settings_registered = false;
+
 constexpr size_t kCount = sizeof(kOptions) / sizeof(kOptions[0]);
 
 // The value's index from its name (and true/false for off/on) or its index (the menu sends indexes; names come first,
@@ -460,8 +497,101 @@ void RunGuideCommands() {
   }
   for (const auto& [name, argument] : commands) {
     REXLOG_INFO("[extras] guide: {} {}", name, argument);
-    bo2zm::extras::RunCommand(name, argument);
+    if (name == "bo2zm_preset") {
+      bo2zm::preset::SetFromMenu(argument);
+    } else {
+      bo2zm::extras::RunCommand(name, argument);
+    }
   }
+}
+
+
+template <typename T>
+void QueueSettingValue(std::string_view name, const T& value) {
+  QueueGuideCommand("bo2zm_" + std::string(name), rex::detail::RenderSetting(value));
+}
+
+template <typename T>
+void WatchGuideSetting(rex::Setting<T>& setting, std::string_view name) {
+  const std::string owned_name(name);
+  g_guide_setting_watches.push_back(setting.OnChange([owned_name](const T& value) {
+    QueueSettingValue(owned_name, value);
+  }));
+  QueueSettingValue(name, setting.Get());
+}
+
+template <typename T>
+void SeedGuideSetting(rex::Setting<T>& setting, std::string_view legacy_name) {
+  if (setting.GetLayer() != rex::SettingLayer::kDefault) return;
+  if (const auto saved = bo2zm::settings::Get(legacy_name)) {
+    if (auto loaded = setting.SetText(rex::SettingLayer::kFile, *saved); !loaded) {
+      REXLOG_WARN("[extras] ignored saved Guide setting {}: {}", legacy_name, loaded.error().message);
+    }
+  }
+}
+
+void SeedGuideBool(rex::Setting<bool>& setting, std::string_view legacy_name) {
+  if (setting.GetLayer() != rex::SettingLayer::kDefault) return;
+  if (const auto saved = bo2zm::settings::Get(legacy_name)) {
+    const std::string value = *saved == "on" ? "true" : *saved == "off" ? "false" : *saved;
+    if (auto loaded = setting.SetText(rex::SettingLayer::kFile, value); !loaded) {
+      REXLOG_WARN("[extras] ignored saved Guide setting {}: {}", legacy_name, loaded.error().message);
+    }
+  }
+}
+
+void RegisterGuideSettingsBridge() {
+  if (g_guide_settings_registered) return;
+  SeedGuideBool(g_guide_settings.fps, "fps_counter");
+  SeedGuideSetting(g_guide_settings.fps_cap, "fps_cap");
+  SeedGuideBool(g_guide_settings.vsync, "vsync");
+  SeedGuideBool(g_guide_settings.loading_video, "loading_video");
+  SeedGuideSetting(g_guide_settings.split_quality, "split_quality");
+  SeedGuideSetting(g_guide_settings.split_model, "split_model");
+  SeedGuideSetting(g_guide_settings.ipak_rate, "ipak_rate");
+  SeedGuideSetting(g_guide_settings.texture_memory, "texture_memory");
+  SeedGuideBool(g_guide_settings.keyboard, "keyboard");
+  SeedGuideBool(g_guide_settings.show_preset, "show_preset");
+  SeedGuideBool(g_guide_settings.dbg, "debug");
+  SeedGuideSetting(g_guide_settings.dbg_preset, "debug_preset");
+  SeedGuideBool(g_guide_settings.mark_location, "mark_location");
+  SeedGuideSetting(g_guide_settings.max_logs, "max_log_files");
+  if (auto registered = rex::GetSettingsRegistry().Register(g_guide_settings); !registered) {
+    REXLOG_ERROR("[extras] could not register Guide settings: {}", registered.error().message);
+    return;
+  }
+  g_guide_settings_registered = true;
+  WatchGuideSetting(g_guide_settings.fps, "fps");
+  WatchGuideSetting(g_guide_settings.fps_cap, "fps_cap");
+  WatchGuideSetting(g_guide_settings.vsync, "vsync");
+  WatchGuideSetting(g_guide_settings.loading_video, "loading_video");
+  WatchGuideSetting(g_guide_settings.split_quality, "split_quality");
+  WatchGuideSetting(g_guide_settings.split_model, "split_model");
+  WatchGuideSetting(g_guide_settings.ipak_rate, "ipak_rate");
+  WatchGuideSetting(g_guide_settings.texture_memory, "texture_memory");
+  WatchGuideSetting(g_guide_settings.keyboard, "keyboard");
+  WatchGuideSetting(g_guide_settings.show_preset, "show_preset");
+  if (g_guide_settings.preset.GetLayer() == rex::SettingLayer::kDefault) {
+    const auto preset = rex::cvar::GetFlagByName("bo2zm_preset");
+    if (auto saved = g_guide_settings.preset.SetText(rex::SettingLayer::kFile, preset); !saved) {
+      REXLOG_WARN("[extras] could not seed Guide graphics preset: {}", saved.error().message);
+    }
+  }
+  const std::string preset_name = "bo2zm_preset";
+  g_guide_setting_watches.push_back(g_guide_settings.preset.OnChange([preset_name](const std::string& value) {
+    QueueGuideCommand(preset_name, value);
+  }));
+  QueueGuideCommand(preset_name, g_guide_settings.preset.Get());
+  WatchGuideSetting(g_guide_settings.dbg, "dbg");
+  WatchGuideSetting(g_guide_settings.dbg_preset, "dbg_preset");
+  WatchGuideSetting(g_guide_settings.mark_location, "mark_location");
+  WatchGuideSetting(g_guide_settings.dbg_textures, "dbg_textures");
+  WatchGuideSetting(g_guide_settings.dbg_constants, "dbg_constants");
+  WatchGuideSetting(g_guide_settings.dbg_caches, "dbg_caches");
+  WatchGuideSetting(g_guide_settings.dbg_safe, "dbg_safe");
+  WatchGuideSetting(g_guide_settings.dbg_log, "dbg_log");
+  WatchGuideSetting(g_guide_settings.dbg_profile, "dbg_profile");
+  WatchGuideSetting(g_guide_settings.max_logs, "max_logs");
 }
 
 }  // namespace
@@ -688,96 +818,9 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-// ---- Guide pages -------------------------------------------------------------
-
-namespace {
-
-struct GuideLabel {
-  const char* name;
-  const char* label;
-  const char* group;
-  const char* description;
-};
-
-// Every kOptions row the Guide shows, in menu order. Rows not listed here (the debug ones) go to "Debug".
-constexpr GuideLabel kGuideLabels[] = {
-    {"fps", "FPS Counter", "Display", "Show the frame rate in the corner of the screen."},
-    {"fps_cap", "FPS Cap", "Display", "Limit matches to 60 or 30 frames per second."},
-    {"vsync", "Vertical Sync", "Display", "Wait for the display before showing each frame."},
-    {"window_mode", "Window Mode", "Display", "Full screen or a window."},
-    {"loading_video", "Loading Video", "Display", "Play the video behind the loading screens."},
-    {"split_quality", "Split-Screen Quality", "Split-Screen", "Graphics preset used in split-screen."},
-    {"split_model", "Split-Screen Model Scale", "Split-Screen", "Model detail scale in split-screen."},
-    {"ipak_rate", "Texture Streaming Rate", "Performance", "How fast textures stream in."},
-    {"texture_memory", "Texture Memory", "Performance", "Memory given to streamed textures."},
-    {"cpu_cores", "CPU Cores", "Performance", "Cores the game may use (3 or 4). Applies on the next launch."},
-    {"cpu_cores_in_use", "CPU Cores In Use", "Performance", "Cores the game uses now."},
-    {"keyboard", "Keyboard and Mouse", "Controls", "Play with the keyboard and mouse."},
-    {"default_mode", "Start In", "Game", "The mode the game starts in."},
-    {"platform", "Platform", "Game", "The platform this build runs on."},
-    {"show_preset", "Show Preset", "Game", "Show the active split-screen preset."},
-};
-
-const GuideLabel* FindGuideLabel(std::string_view name) {
-  for (const auto& l : kGuideLabels) {
-    if (name == l.name) return &l;
-  }
-  return nullptr;
-}
-
-std::string Pretty(std::string_view value) {
-  std::string out(value);
-  for (auto& c : out) {
-    if (c == '_') c = ' ';
-  }
-  if (!out.empty()) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
-  return out;
-}
-
-rex::ui::guide::Item OptionItem(size_t index, const char* label, const char* description) {
-  namespace guide = rex::ui::guide;
-  const Option& option = kOptions[index];
-  const std::string name = option.name;
-  std::vector<std::string> shown;
-  for (int v = 0; v < option.count; ++v) shown.push_back(Pretty(option.values[v]));
-  auto get = [index] { return kOptions[index].get(); };
-  if (option.count == 2 && option.values == kOffOn) {
-    auto item = guide::Toggle(
-        label, [get] { return get() != 0; },
-        [name](bool on) { QueueGuideCommand("bo2zm_" + name, on ? "on" : "off"); }, description);
-    return item;
-  }
-  return guide::Choice(
-      label, std::move(shown), get,
-      [name, index](int v) { QueueGuideCommand("bo2zm_" + name, kOptions[index].values[v]); }, description);
-}
 
 }  // namespace
 
-void bo2zm::extras::RegisterGuidePages() {
-  namespace guide = rex::ui::guide;
-  guide::Page page;
-  page.id = "bo2zm.extras";
-  page.title = "Black Ops II";
-  page.blade = std::string(guide::kBladeGame);
-  page.description = "The port's Extras: display, split-screen and performance.";
-  std::vector<guide::Item> debug;
-  // Listed rows first, in kGuideLabels order, then the rest under Debug.
-  for (const auto& l : kGuideLabels) {
-    for (size_t i = 0; i < kCount; ++i) {
-      if (std::string_view(kOptions[i].name) != l.name) continue;
-      auto item = OptionItem(i, l.label, l.description).InGroup(l.group);
-      const std::string_view name = l.name;
-      if (name == "cpu_cores_in_use" || name == "platform") {
-        item.enabled = [] { return false; };
-      }
-      page.items.push_back(std::move(item));
-    }
-  }
-  for (size_t i = 0; i < kCount; ++i) {
-    if (FindGuideLabel(kOptions[i].name)) continue;
-    debug.push_back(OptionItem(i, kOptions[i].name, "Debug option.").InGroup("Debug"));
-  }
-  for (auto& item : debug) page.items.push_back(std::move(item));
-  guide::RegisterPage(std::move(page));
+void bo2zm::extras::RegisterSettingsBridge() {
+  RegisterGuideSettingsBridge();
 }
