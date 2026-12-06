@@ -3240,8 +3240,13 @@ class Daemon:
             _now = time.time()
             ords_w = [j for j in ords_w if phase_admits(self.phase, False, _now, True, estimate_s(j, getattr(self, 'hist', None) or history_wall()),
                                                         _now - j.get('submitted_t', _now), True, False, self.c)]
+        ordinary_lane_present = any(v.get('lane') and not v.get('killing') and
+                                    not v.get('idle_stopped') and not v['job'].get('no_pause') and
+                                    not is_solo(v['job']) and not is_live_session_job(v['job'])
+                                    for v in self.jobs.values())
         new_phase = phase_step(self.phase, time.time(), solos_w, ords_w, machine_empty_now,
-                               any(is_solo(j['job']) for j in self.jobs.values()), self.c)
+                               any(is_solo(j['job']) for j in self.jobs.values()), self.c,
+                               ordinary_lane_present)
         if new_phase is not self.phase:
             if new_phase['phase'] != self.phase['phase']:
                 self.log(f'window -> {new_phase["phase"]} ({len(solos_w)} solo, {len(ords_w)} ordinary waiting; '
@@ -3502,19 +3507,23 @@ def new_phase(name, now):
     return {'phase': name, 't0': now, 'solo_started': 0, 'closing': False}
 
 
-def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
+def phase_step(ph, now, solos, ords, machine_empty, solo_running, c, ordinary_lane_present=False):
     """Alternating windows. ph = {'phase': 'solo'|'ord', 't0', 'solo_started', 'closing'}; solos / ords = eligible waiting
     solo / ordinary jobs. Returns ph itself when nothing changed, else a new dict.
-    solo window: runs solo jobs one at a time (the machine must be empty); ends once solo_batch_n have started and none
-      runs, or when no solo job waits, or after solo_phase_max_s with ordinary jobs waiting.
-    ord window: runs ordinary games; closes (no new admissions) after ord_window_s or when no ordinary job waits, and
-      only if a solo job waits; flips to the solo window once the machine is empty. A bumped/urgent solo closes it now."""
+    solo window: runs solo jobs one at a time (the machine must be empty); ends when no solo waits, or after
+      solo_batch_n have started and no solo runs while ordinary queued/lane work is waiting, or after
+      solo_phase_max_s with ordinary work waiting.
+    ord window: runs ordinary games and resumed lane jobs; closes (no new admissions) after ord_window_s or when no
+      ordinary work waits, and only if a solo job waits; flips to solo once the lane work can be paused. An urgent solo
+      closes it now."""
     if ph['phase'] == 'solo':
         if solo_running:
             return ph
-        batch_done = int(ph.get('solo_started', 0)) >= int(c.get('solo_batch_n', SOLO_BATCH_N))
+        batch_done = (int(ph.get('solo_started', 0)) >= int(c.get('solo_batch_n', SOLO_BATCH_N)) and
+                      bool(ords or ordinary_lane_present))
         over = (not solos or batch_done or
-                (ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))))
+                ((ords or ordinary_lane_present) and
+                 now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))))
         return dict(new_phase('ord', now), prev_solo_s=now - ph['t0']) if over else ph
     if not solos:
         return ph if not ph.get('closing') else dict(ph, closing=False)
@@ -3526,7 +3535,8 @@ def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
     # manager 11-28: with aged jobs on BOTH sides the aged solos re-took the machine after a 4 s ordinary window, 30 times
     # in a row (89 ordinary jobs starved, builds frozen). Aged solos skip the floor only when no ordinary job is aged.
     urgent = urgent or (any(is_aged(j, now) for j in solos) and (age >= floor or not any(is_aged(j, now) for j in ords)))
-    closing = urgent or not ords or age >= max(floor, float(c.get('ord_window_s', ORD_WINDOW_S)))
+    closing = (urgent or (not ords and not ordinary_lane_present) or
+               age >= max(floor, float(c.get('ord_window_s', ORD_WINDOW_S))))
     if closing and machine_empty:
         return new_phase('solo', now)
     return ph if closing == bool(ph.get('closing')) else dict(ph, closing=closing, closing_t=now)
@@ -5115,7 +5125,7 @@ def test_phases(bump_waiting):
     done3 = dict(sol, solo_started=30)
     assert phase_step(done3, 10, [S(1)], [O(1)], True, True, c) is done3
     assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
-    assert phase_step(dict(sol, solo_started=3), 10, [S(4)], [], True, False, c)['phase'] == 'ord'
+    assert phase_step(dict(sol, solo_started=3), 10, [S(4)], [], True, False, c, True)['phase'] == 'ord'
     assert phase_step(done3, 1800, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 10, [], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 2000, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'      # solo window time bound
