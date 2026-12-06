@@ -195,6 +195,9 @@ void rex::RegisterGame(rex::GameApi& api) {
   // (native/bo2zm_native_system.cpp); ReXApp only loads the Xenos plugin when
   // config.graphics is empty.
   api.OnPreSetup([](rex::GameApp&, rex::SettingsRegistry& settings) {
+    // App config is loaded after OnPreSetup. Register Guide settings before that load so
+    // saved bo2zm.* settings are recognized and do not become unresolved Config entries.
+    bo2zm::extras::RegisterSettingsBridge();
     rex::RuntimeConfig config;  // v0.11: input/graphics factories are gone; the native driver is a module
     if (const auto instance = Bo2InstanceIndex()) {
       rex::cvar::SetFlagByName("net_system_port_offset", std::to_string(30000 + 16 * *instance));
@@ -226,7 +229,7 @@ void rex::RegisterGame(rex::GameApi& api) {
   // Mode switches (MP <-> Zombies) relaunch the title; see bo2zm_relaunch.cpp.
   api.OnPostSetup([](rex::GameApp& app) {
     bo2zm::launch::Configure(app.user_data_root());
-    bo2zm::extras::RegisterSettingsBridge();
+    bo2zm::extras::ConfigureSettingsBridge();
     bo2zm::benchmark::InitializeFactors();
     if (!bo2zm::native::Active()) {
       bo2zm::perf_log::InstallSwapHook(rex::cvar::GetFlagByName("gpu_plugin") == "metal" ? "metal" : "xenos");

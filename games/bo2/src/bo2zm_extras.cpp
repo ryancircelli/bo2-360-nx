@@ -540,8 +540,17 @@ void SeedGuideBool(rex::Setting<bool>& setting, std::string_view legacy_name) {
   }
 }
 
-void RegisterGuideSettingsBridge() {
+void RegisterGuideSettings() {
   if (g_guide_settings_registered) return;
+  if (auto registered = rex::GetSettingsRegistry().Register(g_guide_settings); !registered) {
+    REXLOG_ERROR("[extras] could not register Guide settings: {}", registered.error().message);
+    return;
+  }
+  g_guide_settings_registered = true;
+}
+
+void ConfigureGuideSettingsBridge() {
+  if (!g_guide_settings_registered) return;
   SeedGuideBool(g_guide_settings.fps, "fps_counter");
   SeedGuideSetting(g_guide_settings.fps_cap, "fps_cap");
   SeedGuideBool(g_guide_settings.vsync, "vsync");
@@ -556,11 +565,6 @@ void RegisterGuideSettingsBridge() {
   SeedGuideSetting(g_guide_settings.dbg_preset, "debug_preset");
   SeedGuideBool(g_guide_settings.mark_location, "mark_location");
   SeedGuideSetting(g_guide_settings.max_logs, "max_log_files");
-  if (auto registered = rex::GetSettingsRegistry().Register(g_guide_settings); !registered) {
-    REXLOG_ERROR("[extras] could not register Guide settings: {}", registered.error().message);
-    return;
-  }
-  g_guide_settings_registered = true;
   WatchGuideSetting(g_guide_settings.fps, "fps");
   WatchGuideSetting(g_guide_settings.fps_cap, "fps_cap");
   WatchGuideSetting(g_guide_settings.vsync, "vsync");
@@ -571,9 +575,16 @@ void RegisterGuideSettingsBridge() {
   WatchGuideSetting(g_guide_settings.texture_memory, "texture_memory");
   WatchGuideSetting(g_guide_settings.keyboard, "keyboard");
   WatchGuideSetting(g_guide_settings.show_preset, "show_preset");
-  if (g_guide_settings.preset.GetLayer() == rex::SettingLayer::kDefault) {
-    const auto preset = rex::cvar::GetFlagByName("bo2zm_preset");
-    if (auto saved = g_guide_settings.preset.SetText(rex::SettingLayer::kFile, preset); !saved) {
+  // The legacy file owns the preset unless a BO2 TOML explicitly sets bo2zm_preset. Guide settings
+  // persisted by an older bridge build can be stale relative to preset/custom values in that file.
+  const auto preset_source = rex::cvar::GetFlagSource("bo2zm_preset");
+  const auto saved_preset = bo2zm::settings::Get("preset");
+  const std::string preset = preset_source != rex::cvar::Source::kDefault
+                                 ? rex::cvar::GetFlagByName("bo2zm_preset")
+                                 : saved_preset.value_or(g_guide_settings.preset.Get());
+  if (preset != g_guide_settings.preset.Get() ||
+      (saved_preset && preset_source == rex::cvar::Source::kDefault)) {
+    if (auto saved = g_guide_settings.preset.SetText(rex::SettingLayer::kRuntime, preset); !saved) {
       REXLOG_WARN("[extras] could not seed Guide graphics preset: {}", saved.error().message);
     }
   }
@@ -819,5 +830,9 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
 }
 
 void bo2zm::extras::RegisterSettingsBridge() {
-  RegisterGuideSettingsBridge();
+  RegisterGuideSettings();
+}
+
+void bo2zm::extras::ConfigureSettingsBridge() {
+  ConfigureGuideSettingsBridge();
 }

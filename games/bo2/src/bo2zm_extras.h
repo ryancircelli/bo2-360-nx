@@ -31,5 +31,6 @@ bool RunPlayerCommand(int local, std::string_view name, std::string_view argumen
 
 // Registers the package settings exposed by the manifest Guide pages.
 void RegisterSettingsBridge();
+void ConfigureSettingsBridge();
 
 }  // namespace bo2zm::extras
