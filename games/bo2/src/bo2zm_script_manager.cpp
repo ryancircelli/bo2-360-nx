@@ -101,7 +101,7 @@ void Boot() {
       available = mods;
       items.push_back(rex::ui::guide::Info("Status", [] {
         std::lock_guard lock(mutex);
-        return status + (pending_change ? "; restart required" : "");
+        return pending_change ? std::string("Restart map to apply") : status;
       }));
     }
     for (const auto& name : available) {
@@ -113,7 +113,7 @@ void Boot() {
         if (next == selected) return;
         if (!Save(next)) return;
         pending_change = true;
-        status = "Change saved; restart map to apply";
+        status = "Restart map to apply";
         rex::ui::guide::LogChange(name, on ? "On" : "Off");
       }, "GSC mod. Only one mod can be enabled at a time. Changes apply after Restart Map."));
     }
@@ -124,7 +124,7 @@ void Boot() {
       std::lock_guard lock(mutex);
       if (selected.empty() || !Save("")) return;
       pending_change = true;
-      status = "Change saved; restart map to apply";
+      status = "Restart map to apply";
       rex::ui::guide::LogChange("Mods", "Off");
     }, "Turn off all GSC mods. Restart the map to apply."));
     items.push_back(rex::ui::guide::Action("Restart Map", [] {
