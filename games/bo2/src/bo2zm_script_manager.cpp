@@ -149,7 +149,8 @@ void Boot() {
 void Configured(std::string_view mod) {
   std::lock_guard lock(mutex);
   configured = mod;
-  status = std::string("Enabled in ") + ModeName();
+  pending_change = false;
+  status = mod.empty() ? "Disabled" : std::string("Enabled in ") + ModeName();
 }
 void Rejected(std::string_view reason) {
   std::lock_guard lock(mutex);
