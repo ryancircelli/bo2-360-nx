@@ -76,6 +76,10 @@ LAPTOP_MAX_ATTEMPTS = 3
 def wanted_power_mode(running_jobs):
     """Owner rule 2026-11-12: measured (quiet-machine) runs execute in Low Power Mode (1), everything else -- builds,
     picture checks, idle -- in High Power Mode (2). A running job with env RUNQ_POWERMODE=keep sets the mode itself."""
+    # owner 2026-12-05: while this flag file exists every job runs in Low Power (no fan noise); checked first so
+    # no job env can lift it. DO NOT DROP when reinstalling runq (lost once on 12-06 07:46).
+    if os.path.exists(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'force-low-power')):
+        return 1
     if any((j.get('env') or {}).get('RUNQ_POWERMODE') == 'keep' for j in running_jobs):
         return None
     # owner 2026-11-29: mode follows the job type: every speed measurement (machine-alone, perf, bench) in Low Power,

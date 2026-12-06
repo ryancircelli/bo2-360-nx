@@ -394,6 +394,14 @@ class Sim(unittest.TestCase):
             d.tick()
         self.assertEqual(set_modes, [], "idle hands-off tick changed the owner's power mode")
 
+    def test_force_low_power_flag_overrides_keep_job_power_mode(self):
+        """The owner flag forces Low Power even when a job requests RUNQ_POWERMODE=keep."""
+        flag = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(q.__file__))), 'force-low-power')
+        keep_job = {'env': {'RUNQ_POWERMODE': 'keep'}}
+        with patch.object(q.os.path, 'exists', side_effect=lambda path: path == flag) as exists:
+            self.assertEqual(q.wanted_power_mode([keep_job]), 1)
+        exists.assert_called_once_with(flag)
+
     # (a) idle queue with work waiting: a live session must not keep a solo window from opening, ordinary jobs flow
     def test_live_session_does_not_idle_queue(self):
         d = self.daemon()
