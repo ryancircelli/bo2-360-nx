@@ -535,6 +535,27 @@ class Sim(unittest.TestCase):
         self.assertIs(q.phase_step(solo, 1799, solos, ordinary, True, False, {}), solo)
         self.assertEqual(q.phase_step(solo, 1900, solos, ordinary, True, False, {})['phase'], 'ord')
 
+    def test_solo_batch_limit_hands_off_and_resumes_paused_ordinary_job(self):
+        """After three solos, queued solos cannot strand a lane-paused ordinary job."""
+        d = self.daemon()
+        ordinary = self.submit(secs=99999, name='ordinary-gate')
+        d.tick()
+        self.assertEqual(self.state_of(ordinary), 'running')
+        pid = d.jobs[ordinary]['proc'].pid
+        self.world.kill(pid, signal.SIGSTOP)
+        d.jobs[ordinary].update(lane=True, lane_pids=[pid], lane_t=self.clock.t)
+        Path(q.D['running'], ordinary + '.lanestop').write_text(json.dumps([pid]))
+        d.phase = dict(q.new_phase('solo', self.clock.t - 60), solo_started=3)
+        queued_solo = self.submit(secs=60, klass=q.CLASSES['perf'], solo=True, quiet_machine=True, measured=True)
+
+        d.tick()
+
+        self.assertEqual(d.phase['phase'], 'ord')
+        self.assertFalse(d.jobs[ordinary].get('lane_pids'))
+        self.assertNotIn(pid, self.stopped_pids())
+        self.assertEqual(self.state_of(queued_solo), 'queued')
+        self.assertNotIn(queued_solo, d.jobs)
+
     def test_one_owner_cannot_hold_most_slots(self):
         d = self.daemon()
         a = [self.submit(secs=100, klass=q.CLASSES['harness'], owner='ownerA') for _ in range(4)]

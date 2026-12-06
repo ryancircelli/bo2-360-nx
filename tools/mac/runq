@@ -3507,7 +3507,9 @@ def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
     if ph['phase'] == 'solo':
         if solo_running:
             return ph
-        over = not solos or (ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S)))
+        batch_done = int(ph.get('solo_started', 0)) >= int(c.get('solo_batch_n', SOLO_BATCH_N))
+        over = (not solos or batch_done or
+                (ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))))
         return dict(new_phase('ord', now), prev_solo_s=now - ph['t0']) if over else ph
     if not solos:
         return ph if not ph.get('closing') else dict(ph, closing=False)
@@ -5066,7 +5068,8 @@ def test_phases(bump_waiting):
     assert phase_step(sol, 10, [S(1)], [O(1)], True, False, c) is sol
     done3 = dict(sol, solo_started=30)
     assert phase_step(done3, 10, [S(1)], [O(1)], True, True, c) is done3
-    assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c) is done3
+    assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
+    assert phase_step(dict(sol, solo_started=3), 10, [S(4)], [], True, False, c)['phase'] == 'ord'
     assert phase_step(done3, 1800, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 10, [], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 2000, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'      # solo window time bound
