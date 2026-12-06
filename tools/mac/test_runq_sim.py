@@ -319,6 +319,30 @@ class Sim(unittest.TestCase):
         self.assertEqual(q.game_slot_usage(list(d.jobs.values()), []), 3)
         self.assertIn(two_b, [j['id'] for _, j in q.load_queue()])
 
+    def test_game_cap_counts_launcher_chain_once_and_resumes_stopped_game(self):
+        """Launcher + game child use one slot; a cap-stopped game resumes when a slot opens."""
+        root = {'pid': 10, 'ppid': 1, 'exe': 'runq-job', 'command': 'runq-job'}
+        launcher = {'pid': 101, 'ppid': 10, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
+        child = {'pid': 102, 'ppid': 101, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
+        job = {'job': {'id': 'single'}, 'proc': type('P', (), {'pid': 10})()}
+        procs = [root, launcher, child]
+        self.assertEqual(q.job_game_pids(procs, 10), [102])
+        self.assertEqual(q.game_slot_usage([job], procs), 1)
+        self.assertEqual(q.game_overflow_pids([job], procs, 1), [])
+
+        other_root = {'pid': 20, 'ppid': 1, 'exe': 'runq-job', 'command': 'runq-job'}
+        other = {'job': {'id': 'other'}, 'proc': type('P', (), {'pid': 20})()}
+        stopped = dict(child, state='T')
+        stopped_procs = [root, launcher, stopped, other_root]
+        stopped_map = {'102': 'single'}
+        self.assertEqual(q.game_cap_resumable_pids(stopped_map, [job, other], stopped_procs, 2),
+                         ([], {'102': 'single'}))
+        self.assertEqual(q.game_cap_resumable_pids(stopped_map, [job, other], stopped_procs, 3),
+                         ([102], {}))
+        job['lane_pids'] = [102]
+        self.assertEqual(q.game_cap_resumable_pids(stopped_map, [job, other], stopped_procs, 3),
+                         ([], stopped_map))
+
 
     # (b) midnight pause: "08:00" set at 23:02 must hold until 08:00 next morning, across a restart and a config rewrite
     def test_midnight_pause_holds_overnight(self):

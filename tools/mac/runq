@@ -264,14 +264,47 @@ def game_reservation(job):
 
 
 def job_game_pids(procs, root, excluded=()):
-    """Live game executable PIDs below a runq job wrapper."""
+    """Live logical game PIDs below a runq job wrapper.
+
+    Some launchers and the game child both match the game executable detector. Treat a
+    game-process ancestry chain as one game, choosing its deepest matching process as
+    the representative. Separate game launches under the job wrapper remain separate.
+    """
     tree = process_descendants(procs, root)
     candidates = [p for p in procs if p['pid'] in tree and is_game_proc(p)
                   and p['pid'] not in excluded and not str(p.get('state', '')).startswith(('Z', 'T'))]
-    # Renamed bundles can leave their human-readable launcher beside the game process;
-    # both have the runtime libraries, but only the game executable consumes a game slot.
     known = [p for p in candidates if p['exe'] in GAME_EXES]
-    return sorted(p['pid'] for p in (known or candidates))
+    candidates = known or candidates
+    by_pid = {p['pid']: p for p in procs}
+    candidate_pids = {p['pid'] for p in candidates}
+    roots = []
+    for p in candidates:
+        parent = p.get('ppid')
+        seen = set()
+        has_game_ancestor = False
+        while parent in by_pid and parent not in seen:
+            seen.add(parent)
+            if parent in candidate_pids:
+                has_game_ancestor = True
+                break
+            parent = by_pid[parent].get('ppid')
+        if not has_game_ancestor:
+            roots.append(p)
+    representatives = []
+    for root_proc in roots:
+        descendants = process_descendants(procs, root_proc['pid']) | {root_proc['pid']}
+        chain = [p for p in candidates if p['pid'] in descendants]
+        # One process in the launcher/game chain accounts for one game slot.
+        depths = {}
+        for p in chain:
+            depth, current, seen = 0, p['pid'], set()
+            while current != root_proc['pid'] and current in by_pid and current not in seen:
+                seen.add(current)
+                current = by_pid[current].get('ppid')
+                depth += 1
+            depths[p['pid']] = depth
+        representatives.append(max(chain, key=lambda p: (depths[p['pid']], -p['pid']))['pid'])
+    return sorted(representatives)
 
 
 def game_slots_admit(used, requested, cap):
@@ -299,6 +332,38 @@ def game_overflow_pids(jobs, procs, cap, external=0):
         pids = job_game_pids(procs, j['proc'].pid)
         candidates.extend((pid, j['job'].get('id')) for pid in reversed(pids[game_reservation(j['job']):]))
     return candidates[:max(0, usage - cap)]
+
+
+def game_cap_resumable_pids(stopped, jobs, procs, cap, external=0):
+    """Select game-cap-stopped processes to resume when slots become available."""
+    by_pid = {p['pid']: p for p in procs}
+    jobs_by_id = {j['job'].get('id'): j for j in jobs}
+    usage = game_slot_usage(jobs, procs)
+    room = max(0, int(cap) - int(external) - usage)
+    resume, retained = [], {}
+    for raw_pid, jid in sorted(stopped.items(), key=lambda item: int(item[0])):
+        pid = int(raw_pid)
+        p = by_pid.get(pid)
+        job = jobs_by_id.get(jid)
+        if not job:
+            continue
+        if not p:
+            if alive(pid):
+                retained[str(pid)] = jid  # transiently missing from ps; keep the resume obligation
+            continue
+        if pid not in process_descendants(procs, job['proc'].pid):
+            continue
+        if pid in (job.get('lane_pids') or []):
+            retained[str(pid)] = jid  # solo-window pause owns this stop until lane_sync resumes it
+            continue
+        if not str(p.get('state', '')).startswith('T'):
+            continue  # it exited or another owner already continued it
+        if room:
+            resume.append(pid)
+            room -= 1
+        else:
+            retained[str(pid)] = jid
+    return resume, retained
 
 
 def stop_game_overflow(jobs, procs, cap, external=0, kill=os.kill):
@@ -1864,6 +1929,7 @@ class Daemon:
         self.outside_builds = []   # CPU-active build processes no buildq build owns: [{pid, exe, cwd}] (runq status)
         self.outside_builds_t = 0.0
         st = rjson(STATE) or {}
+        self.game_cap_stopped = {str(pid): jid for pid, jid in (st.get('game_cap_stopped') or {}).items()}
         self.previous_running = st.get('running') or {}
         self.last_start = st.get('last_start_by_owner') or {}
         self.phase = st.get('phase') or new_phase('ord', time.time())
@@ -2863,6 +2929,7 @@ class Daemon:
     def write_state(self):
         wjson(STATE, {'pid': os.getpid(), 'updated': now_s(), 'nice': os.getpriority(os.PRIO_PROCESS, 0),
                       'slots': self.c['slots'], 'idle_cap': self.c['idle_cap'], 'game_cap': self.c['game_cap'],
+                      'game_cap_stopped': self.game_cap_stopped,
                       'run_cap': self.c.get('run_cap', 12), 'build_cap_now': self.cap_now()[0],
                       'build_cap_why': self.cap_now()[1],
                       'tokens_held_back': self.held, 'games_outside_runq': self.outside,
@@ -3038,12 +3105,28 @@ class Daemon:
         self.orphan_termed = set(orph)
 
     def enforce_game_cap(self):
-        """Stop observed game processes that exceed global game_cap; reservations hold space before launch."""
+        """Enforce game_cap, remembering stops so stopped games resume when a slot opens."""
         self.game_cap_stopped_this_tick = set()
-        stopped = stop_game_overflow(list(self.jobs.values()), PROCESS_SNAPSHOT or [],
+        jobs, procs = list(self.jobs.values()), PROCESS_SNAPSHOT or []
+        previously_stopped = self.game_cap_stopped
+        resume, self.game_cap_stopped = game_cap_resumable_pids(
+            previously_stopped, jobs, procs,
+            int(self.c.get('game_cap', DEFAULTS['game_cap'])), len(self.outside))
+        for pid in resume:
+            try:
+                os.kill(pid, signal.SIGCONT)
+                self.log(f'game_cap slot opened; SIGCONT game pid {pid}')
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                jid = previously_stopped.get(str(pid))
+                if jid:
+                    self.game_cap_stopped[str(pid)] = jid
+        stopped = stop_game_overflow(jobs, procs,
                                      int(self.c.get('game_cap', DEFAULTS['game_cap'])), len(self.outside))
         for pid, jid in stopped:
             self.game_cap_stopped_this_tick.add(pid)
+            self.game_cap_stopped[str(pid)] = jid
             self.log(f'game_cap {self.c.get("game_cap")} exceeded by game pid {pid} '
                      f'for {jid}; SIGSTOP {by_pid_cmd(pid)[:100]}')
 
@@ -5033,13 +5116,26 @@ def test_games_cap_simulator():
     used += game_reservation(jobs[1])
     assert used == 4 and not game_slots_admit(used, 1, cap)
     assert not game_slots_admit(0, 5, cap)
-    # A default one-slot wrapper may use available headroom; only overflow beyond global cap is stopped.
+    # A launcher and its game child are one logical game, even when both match the executable detector.
     root = {'pid': 10, 'ppid': 1, 'exe': 'runq-job', 'command': 'runq-job'}
-    live_procs = [dict(root)] + [{'pid': i, 'ppid': 10, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
-                                 for i in range(101, 105)]
-    runtime_job = {'job': {'id': 'multi'}, 'proc': type('P', (), {'pid': 10})()}
-    assert game_slot_usage([runtime_job], live_procs) == 4
-    assert game_overflow_pids([runtime_job], live_procs, 3) == [(104, 'multi')]
+    launcher = {'pid': 101, 'ppid': 10, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
+    game = {'pid': 102, 'ppid': 101, 'state': 'S', 'exe': 'bo2zm', 'command': '/tmp/bo2zm'}
+    live_procs = [dict(root), launcher, game]
+    runtime_job = {'job': {'id': 'single'}, 'proc': type('P', (), {'pid': 10})()}
+    assert job_game_pids(live_procs, 10) == [102]
+    assert game_slot_usage([runtime_job], live_procs) == 1
+    assert game_overflow_pids([runtime_job], live_procs, 1) == []
+    # A process stopped by the cap is resumed once another job releases its reservation.
+    stopped_game = dict(game, state='T')
+    jobs = [runtime_job, {'job': {'id': 'other'}, 'proc': type('P', (), {'pid': 20})()}]
+    stopped_procs = live_procs + [
+        {'pid': 20, 'ppid': 1, 'exe': 'runq-job', 'command': 'runq-job'},
+        stopped_game,
+    ]
+    resume, retained = game_cap_resumable_pids({'102': 'single'}, jobs, stopped_procs, 3)
+    assert resume == [102] and retained == {}
+    resume, retained = game_cap_resumable_pids({'102': 'single'}, jobs, stopped_procs, 2)
+    assert resume == [] and retained == {'102': 'single'}
     # An explicit reservation continues to hold its N slots even before all copies launch.
     reserved_job = {'job': {'id': 'declared', 'games': 3}, 'proc': type('P', (), {'pid': 10})()}
     assert game_slot_usage([reserved_job], [root]) == 3
