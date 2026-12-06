@@ -86,6 +86,9 @@ def route_env(route):
         if k.startswith(('BO2ZM_', 'AUDIO_', 'REX_')):
             env['REX_' + k[4:] if k.startswith('REX_') else 'REX_' + k] = v
     env['REX_HID_VIRTUAL_PAD_SCRIPT'] = os.path.abspath(route)
+    # v0.11 engines: separate script driver, canonical setting names (as harness/gates/gate.py)
+    env['REX_HID_DRIVERS'] = 'script,sdl3'
+    env['REX_HID_SCRIPT_FILE'] = os.path.abspath(route)
     return env
 
 

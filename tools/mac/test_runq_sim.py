@@ -397,10 +397,46 @@ class Sim(unittest.TestCase):
     def test_force_low_power_flag_overrides_keep_job_power_mode(self):
         """The owner flag forces Low Power even when a job requests RUNQ_POWERMODE=keep."""
         flag = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(q.__file__))), 'force-low-power')
-        keep_job = {'env': {'RUNQ_POWERMODE': 'keep'}}
         with patch.object(q.os.path, 'exists', side_effect=lambda path: path == flag) as exists:
-            self.assertEqual(q.wanted_power_mode([keep_job]), 1)
-        exists.assert_called_once_with(flag)
+            for job in ({}, {'class': q.CLASSES['sweep']}, {'class': q.CLASSES['perf']},
+                        {'class': q.CLASSES['bench']}, {'quiet_machine': True},
+                        {'env': {'RUNQ_POWERMODE': 'keep'}}):
+                with self.subTest(job=job):
+                    self.assertEqual(q.wanted_power_mode([job]), 1)
+        self.assertEqual(exists.call_count, 6)
+
+    def test_speed_job_classes_use_low_power(self):
+        """Perf, bench and quiet-machine speed jobs all require Low Power."""
+        for job in ({'class': q.CLASSES['perf']}, {'class': q.CLASSES['bench']}, {'quiet_machine': True}):
+            with self.subTest(job=job):
+                self.assertEqual(q.wanted_power_mode([job]), 1)
+
+    def test_live_session_route_env_sets_v011_script_pad(self):
+        """Live routes pass the v0.11 script-pad driver and route file to the game."""
+        loader = importlib.machinery.SourceFileLoader('live_session_under_test', str(HERE / 'live_session.py'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        live = importlib.util.module_from_spec(spec)
+        loader.exec_module(live)
+        with tempfile.NamedTemporaryFile('w', suffix='.route') as route:
+            route.write('REX_HID_DRIVERS=sdl3,script\n')
+            route.flush()
+            env = live.route_env(route.name)
+        self.assertEqual(env['REX_HID_DRIVERS'], 'script,sdl3')
+        self.assertEqual(env['REX_HID_SCRIPT_FILE'], os.path.abspath(route.name))
+
+    def test_install_guard_rejects_dropping_required_marker(self):
+        """The installer refuses a source missing a required marker from the installed queue."""
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td, 'src'), Path(td, 'bin')
+            source.mkdir()
+            target.mkdir()
+            (source / 'runq').write_text('power_mode_hands_off')
+            (source / 'live_session.py').write_text('REX_HID_SCRIPT_FILE')
+            (target / 'runq').write_text('force-low-power power_mode_hands_off')
+            (target / 'live_session.py').write_text('REX_HID_SCRIPT_FILE')
+            with patch.object(q, 'HERE', str(source)), patch.dict(q.D, {'bin': str(target)}):
+                reason = q.install_marker_refusal()
+        self.assertIn('missing required marker force-low-power', reason)
 
     # (a) idle queue with work waiting: a live session must not keep a solo window from opening, ordinary jobs flow
     def test_live_session_does_not_idle_queue(self):

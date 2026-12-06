@@ -54,6 +54,7 @@ result.json records the slot count, solo, and the games running during the job (
 games_max, full_speed = no other game at any sample), so a 3-game run is never read as a full-speed one.
 """
 import traceback
+from pathlib import Path
 import errno, fcntl, functools, json, os, re, resource, select, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 SPOOL = os.path.expanduser(os.environ.get('RUNQ_SPOOL', '~/Games/Xbox360/bo2-build/runq'))
@@ -3239,13 +3240,8 @@ class Daemon:
             _now = time.time()
             ords_w = [j for j in ords_w if phase_admits(self.phase, False, _now, True, estimate_s(j, getattr(self, 'hist', None) or history_wall()),
                                                         _now - j.get('submitted_t', _now), True, False, self.c)]
-        ordinary_lane_present = any(v.get('lane') and not v.get('killing') and
-                                    not v.get('idle_stopped') and not v['job'].get('no_pause') and
-                                    not is_solo(v['job']) and not is_live_session_job(v['job'])
-                                    for v in self.jobs.values())
         new_phase = phase_step(self.phase, time.time(), solos_w, ords_w, machine_empty_now,
-                               any(is_solo(j['job']) for j in self.jobs.values()), self.c,
-                               ordinary_lane_present)
+                               any(is_solo(j['job']) for j in self.jobs.values()), self.c)
         if new_phase is not self.phase:
             if new_phase['phase'] != self.phase['phase']:
                 self.log(f'window -> {new_phase["phase"]} ({len(solos_w)} solo, {len(ords_w)} ordinary waiting; '
@@ -3506,23 +3502,19 @@ def new_phase(name, now):
     return {'phase': name, 't0': now, 'solo_started': 0, 'closing': False}
 
 
-def phase_step(ph, now, solos, ords, machine_empty, solo_running, c, ordinary_lane_present=False):
+def phase_step(ph, now, solos, ords, machine_empty, solo_running, c):
     """Alternating windows. ph = {'phase': 'solo'|'ord', 't0', 'solo_started', 'closing'}; solos / ords = eligible waiting
     solo / ordinary jobs. Returns ph itself when nothing changed, else a new dict.
-    solo window: runs solo jobs one at a time (the machine must be empty); ends when no solo waits, or after
-      solo_batch_n have started and no solo runs while ordinary queued/lane work is waiting, or after
-      solo_phase_max_s with ordinary work waiting.
-    ord window: runs ordinary games and resumed lane jobs; closes (no new admissions) after ord_window_s or when no
-      ordinary work waits, and only if a solo job waits; flips to solo once the lane work can be paused. An urgent solo
-      closes it now."""
+    solo window: runs solo jobs one at a time (the machine must be empty); ends once solo_batch_n have started and none
+      runs, or when no solo job waits, or after solo_phase_max_s with ordinary jobs waiting.
+    ord window: runs ordinary games; closes (no new admissions) after ord_window_s or when no ordinary job waits, and
+      only if a solo job waits; flips to the solo window once the machine is empty. A bumped/urgent solo closes it now."""
     if ph['phase'] == 'solo':
         if solo_running:
             return ph
-        batch_done = (int(ph.get('solo_started', 0)) >= int(c.get('solo_batch_n', SOLO_BATCH_N)) and
-                      bool(ords or ordinary_lane_present))
+        batch_done = int(ph.get('solo_started', 0)) >= int(c.get('solo_batch_n', SOLO_BATCH_N))
         over = (not solos or batch_done or
-                ((ords or ordinary_lane_present) and
-                 now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))))
+                (ords and now - ph['t0'] >= float(c.get('solo_phase_max_s', SOLO_PHASE_MAX_S))))
         return dict(new_phase('ord', now), prev_solo_s=now - ph['t0']) if over else ph
     if not solos:
         return ph if not ph.get('closing') else dict(ph, closing=False)
@@ -3534,8 +3526,7 @@ def phase_step(ph, now, solos, ords, machine_empty, solo_running, c, ordinary_la
     # manager 11-28: with aged jobs on BOTH sides the aged solos re-took the machine after a 4 s ordinary window, 30 times
     # in a row (89 ordinary jobs starved, builds frozen). Aged solos skip the floor only when no ordinary job is aged.
     urgent = urgent or (any(is_aged(j, now) for j in solos) and (age >= floor or not any(is_aged(j, now) for j in ords)))
-    closing = (urgent or (not ords and not ordinary_lane_present) or
-               age >= max(floor, float(c.get('ord_window_s', ORD_WINDOW_S))))
+    closing = urgent or not ords or age >= max(floor, float(c.get('ord_window_s', ORD_WINDOW_S)))
     if closing and machine_empty:
         return new_phase('solo', now)
     return ph if closing == bool(ph.get('closing')) else dict(ph, closing=closing, closing_t=now)
@@ -4511,7 +4502,48 @@ def cmd_quiet(argv):
     return 0
 
 
+INSTALL_MARKERS = {
+    'runq': ('force-low-power', 'power_mode_hands_off'),
+    'live_session.py': ('REX_HID_SCRIPT_FILE',),
+}
+SELF_CHECK_FILES = ('runq', 'live_session.py', 'boot_test.sh', 'buildq')
+
+
+def install_marker_refusal():
+    """Return a refusal reason if an install candidate would drop a protected behavior marker."""
+    for name, markers in INSTALL_MARKERS.items():
+        source = os.path.join(HERE, name)
+        candidate = Path(source).read_text(errors='replace') if os.path.isfile(source) else ''
+        for marker in markers:
+            if marker not in candidate:
+                return f'install refused: source {name} is missing required marker {marker}'
+            target = os.path.join(D['bin'], name)
+            if os.path.isfile(target):
+                installed = Path(target).read_text(errors='replace')
+                if marker in installed and marker not in candidate:
+                    return f'install refused: {name} would remove required marker {marker}'
+    return None
+
+
+def cmd_selfcheck(_argv):
+    """Compare the queue scripts with the installed copy and check protected install markers."""
+    for name in SELF_CHECK_FILES:
+        source, target = os.path.join(HERE, name), os.path.join(D['bin'], name)
+        same = (os.path.isfile(source) and os.path.isfile(target)
+                and Path(source).read_bytes() == Path(target).read_bytes())
+        print(f'{"OK   " if same else "DRIFT"} {name}')
+    reason = install_marker_refusal()
+    if reason:
+        print(reason, file=sys.stderr)
+        return 1
+    print('install markers: safe')
+    return 0
+
+
 def cmd_install(_argv):
+    reason = install_marker_refusal()
+    if reason:
+        sys.exit(reason)
     mkdirs()
     for f in ('runq', 'boot_test.sh', 'perf_summary.py', 'make_video.sh', 'compare_video.py', 'scenediff.py', 'abverdict.py',
               'scenes_gate.sh', 'runq_live.py', 'live_session.py', 'test_runq_meter.py'):
@@ -5083,7 +5115,7 @@ def test_phases(bump_waiting):
     done3 = dict(sol, solo_started=30)
     assert phase_step(done3, 10, [S(1)], [O(1)], True, True, c) is done3
     assert phase_step(done3, 10, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
-    assert phase_step(dict(sol, solo_started=3), 10, [S(4)], [], True, False, c, True)['phase'] == 'ord'
+    assert phase_step(dict(sol, solo_started=3), 10, [S(4)], [], True, False, c)['phase'] == 'ord'
     assert phase_step(done3, 1800, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 10, [], [O(1)], True, False, c)['phase'] == 'ord'
     assert phase_step(sol, 2000, [S(1)], [O(1)], True, False, c)['phase'] == 'ord'      # solo window time bound
@@ -5603,6 +5635,8 @@ def main():
             print(open(os.path.join(r['out'], 'result.txt')).read().rstrip() if r else f'{jid}: not done')
     elif sub == 'install':
         cmd_install(argv)
+    elif sub == 'selfcheck':
+        sys.exit(cmd_selfcheck(argv))
     elif sub == 'buildq':
         sys.exit(buildq(argv))
     else:
