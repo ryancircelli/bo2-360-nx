@@ -556,6 +556,11 @@ class Sim(unittest.TestCase):
         self.assertEqual(self.state_of(queued_solo), 'queued')
         self.assertNotIn(queued_solo, d.jobs)
 
+        d.tick()
+        self.assertEqual(d.phase['phase'], 'ord', 'a resumed lane job must keep the ordinary window open')
+        self.assertNotIn(pid, self.stopped_pids())
+        self.assertEqual(self.state_of(queued_solo), 'queued')
+
     def test_one_owner_cannot_hold_most_slots(self):
         d = self.daemon()
         a = [self.submit(secs=100, klass=q.CLASSES['harness'], owner='ownerA') for _ in range(4)]
