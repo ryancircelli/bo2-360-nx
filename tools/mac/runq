@@ -1813,12 +1813,14 @@ def build_token_waiters(records, alive_fn, granted=()):
     return sorted(waiting, key=lambda b: (b.get('registered') or '', int(b['pid'])))
 
 
-def active_builds(stopped_pids=None):
+def active_builds(stopped_pids=None, include_waiting=True):
     pids = []
     for f in os.listdir(D['builds']):
         if not f.endswith('.json'):
             continue
         b = rjson(os.path.join(D['builds'], f)) or {}
+        if not include_waiting and b.get('waiting'):
+            continue  # a token waiter has no build activity and must not block the quiet job waiting on its tokens
         if b.get('pid') and alive(b['pid']):
             pids.append(int(b['pid']))
         else:
@@ -3275,7 +3277,9 @@ class Daemon:
         while q and not self.stop_requested and (not paused(self.c) or pause_allow) and not solo_running and holding() < free:
             compiler_busy = (not self.freeze_outside and
                              (outside_compile_procs() if self.perf_batch else compile_procs()) != 0)
-            builds_busy = active_builds() > 0
+            # A token-waiting client has no compiler work and is blocked by this quiet batch's zero build cap.
+            # Counting it here deadlocks the batch: it waits for the build to finish while the build waits for tokens.
+            builds_busy = active_builds(include_waiting=False) > 0
             jobs_per_owner = []
             if time.time() - getattr(self, 'hist_t', 0) > 60:
                 self.hist, self.hist_t = history_wall(), time.time()

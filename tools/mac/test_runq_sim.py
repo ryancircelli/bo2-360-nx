@@ -343,6 +343,21 @@ class Sim(unittest.TestCase):
         self.assertEqual(q.game_cap_resumable_pids(stopped_map, [job, other], stopped_procs, 3),
                          ([], stopped_map))
 
+    def test_token_waiting_build_does_not_block_quiet_job_admission(self):
+        """A buildq client waiting for tokens is not active build work for perf admission."""
+        pid = self.world.spawn(['sim', '300', '0'], None)
+        rec = Path(q.D['builds'], f'{pid}.json')
+        rec.write_text(json.dumps({'pid': pid, 'tokens': 1, 'waiting': True, 'cmd': ['ninja']}))
+        perf = {'class': q.CLASSES['perf']}
+        self.assertEqual(q.active_builds(), 1)  # status still shows the registered waiting client
+        self.assertEqual(q.active_builds(include_waiting=False), 0)
+        self.assertFalse(q.defer_perf_for_activity(perf, q.active_builds(include_waiting=False) > 0, False))
+
+        rec.write_text(json.dumps({'pid': pid, 'tokens': 1, 'waiting': False, 'child_pid': pid + 1,
+                                   'cmd': ['ninja']}))
+        self.assertEqual(q.active_builds(include_waiting=False), 1)
+        self.assertTrue(q.defer_perf_for_activity(perf, q.active_builds(include_waiting=False) > 0, False))
+
 
     # (b) midnight pause: "08:00" set at 23:02 must hold until 08:00 next morning, across a restart and a config rewrite
     def test_midnight_pause_holds_overnight(self):
