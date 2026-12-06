@@ -1,4 +1,4 @@
-// Script selection is persistent; VM changes take effect through a clean restart.
+// Script selection is persistent; VM changes take effect after restarting the map.
 #pragma once
 #include <filesystem>
 #include <string>
@@ -10,11 +10,8 @@ void Boot();
 std::filesystem::path Root();
 std::string Selected();
 bool LegacySizes();
-bool SupportsCurrentMode();
 void Configured(std::string_view mod);
 void Rejected(std::string_view reason);
 void SkippedMap(std::string_view maps);
-void Publish(PPCContext& ctx, uint8_t* base);
 void EveryFrame(PPCContext& ctx, uint8_t* base);
-bool Command(std::string_view name, std::string_view argument);
 }  // namespace bo2zm::scripts

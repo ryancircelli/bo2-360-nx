@@ -134,6 +134,31 @@ bool SetBotCount(PPCContext& ctx, uint8_t* base, int count) {
 }
 
 void SelectGeneration(PPCContext& ctx, uint8_t* base, bool allow_bots = true) {
+  // The Guide can change script_mod while a match is running. Rebuild the
+  // selected menu component on the next map load so Restart Map applies that
+  // saved choice instead of keeping the startup-time selection cached.
+  if (bo2zm::scripts::Selected() != mod_name) {
+    const auto selected = bo2zm::scripts::Selected();
+    menu_component.reset();
+    mod_name.clear();
+    if (!selected.empty()) {
+      try {
+        const auto target = bo2zm::mode::IsZombies() ? ScriptMode::Zombies : ScriptMode::Multiplayer;
+        auto objects = ReadMod(bo2zm::scripts::Root(), selected, bo2zm::scripts::LegacySizes(), target);
+        const auto options = ReadModOptions(bo2zm::scripts::Root() / selected);
+        Component component{options, std::move(objects)};
+        const auto count = component.objects.size();
+        size_t total = 0;
+        for (const auto& object : component.objects) total += object.bytes.size();
+        menu_component = std::move(component);
+        mod_name = selected;
+        REXLOG_INFO("[gsc] selected mod {} on map restart: {} validated scripts ({} bytes)", selected, count, total);
+      } catch (const std::exception& e) {
+        bo2zm::scripts::Rejected(e.what());
+        REXLOG_ERROR("[gsc] mod rejected on map restart: {}; using stock scripts", e.what());
+      }
+    }
+  }
   Plan plan;
   const bo2zm::bots::Context context{CurrentDvar(ctx, base, "mapname"),
       CurrentDvar(ctx, base, "g_gametype"), CurrentDvar(ctx, base, "ui_zm_mapstartlocation")};
@@ -556,6 +581,8 @@ REX_HOOK_RAW(sub_8252DED0) {
     bo2zm::gsc::NewGeneration(base, true);
     if (bo2zm::gsc::active && bo2zm::gsc::menu_permitted)
       bo2zm::scripts::Configured(bo2zm::gsc::mod_name);
+    else if (bo2zm::scripts::Selected().empty())
+      bo2zm::scripts::Configured("");
     bo2zm::gsc::LoadEntry(ctx, base);
   }
 }

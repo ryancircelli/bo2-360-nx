@@ -353,10 +353,7 @@ endif()
 
 # Nintendo Switch: bo2zm.nro next to the ELF. On the SD card:
 #   sdmc:/switch/bo2zm/bo2zm.nro + game/ + update/ (games/bo2/src/bo2zm_register.cpp).
-# Switch: contended host mutexes and the C heap's lock spin briefly before sleeping (games/bo2/src/bo2zm_switch_mutex.cpp).
 if(REXGLUE_PLATFORM_SWITCH)
-    target_sources(${BO2ZM_TARGET} PRIVATE ${BO2ZM_ROOT}/src/bo2zm_switch_mutex.cpp)
-    target_link_options(${BO2ZM_TARGET} PRIVATE "-Wl,--wrap=pthread_mutex_lock" "-Wl,--wrap=__malloc_lock,--wrap=__malloc_unlock")
     # The default display's id as libnx opens it, for VSYNC's refresh signal (games/bo2/src/bo2zm_switch.cpp, RefreshEvent).
     target_link_options(${BO2ZM_TARGET} PRIVATE "-Wl,--wrap=viOpenDisplay")
 endif()

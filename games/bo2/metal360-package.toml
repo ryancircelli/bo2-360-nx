@@ -42,6 +42,12 @@ metal_present_drawables = 2
 
 [guide]
 [[guide.pages]]
+title = "Mods"
+description = "Enable one GSC script mod at a time, restart the map to apply it, or open the support mods folder."
+type = "list"
+source = "bo2.mods"
+
+[[guide.pages]]
 title = "Black Ops II"
 description = "Graphics, display, controls and split-screen options."
 
