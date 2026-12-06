@@ -12,6 +12,8 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/platform/process.h>
+#include <rex/ui/guide.h>
 
 REXCVAR_DEFINE_STRING(bo2zm_gsc_mod, "", "BO2", "Initial Zombies mod folder; the Script Loader's saved choice takes priority")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -33,7 +35,7 @@ std::string route = "No mod selected", base_path = "Not used", preview = "Choose
 std::string scan_status = "Not scanned";
 std::optional<std::string> browsing_choice;
 int pick = 0;
-bool dirty = true, restart = false;
+bool dirty = true, restart = false, map_restart = false, pending_change = false;
 bool preview_uses_files = false;
 
 gsc::ScriptMode TargetMode() {
@@ -140,7 +142,7 @@ bool Save(std::string_view mod) {
 
 std::filesystem::path Root() {
   const auto override = REXCVAR_GET(bo2zm_gsc_mods_root);
-  return override.empty() ? launch::SharedUserRoot() / "scripts" : std::filesystem::path(override);
+  return override.empty() ? launch::SharedUserRoot() / "mods" : std::filesystem::path(override);
 }
 bool LegacySizes() { return REXCVAR_GET(bo2zm_gsc_legacy_sizes); }
 bool SupportsCurrentMode() {
@@ -167,6 +169,45 @@ void Boot() {
   }
   try { Refresh(); }
   catch (const std::exception& e) { Rejected(e.what()); }
+  rex::ui::guide::RegisterListProvider("bo2.mods", [] {
+    std::vector<rex::ui::guide::Item> items;
+    std::vector<std::string> available;
+    {
+      std::lock_guard lock(mutex);
+      available = mods;
+      items.push_back(rex::ui::guide::Info("Status", [] {
+        std::lock_guard lock(mutex);
+        return status + (pending_change ? "; restart required" : "");
+      }));
+    }
+    for (const auto& name : available) {
+      items.push_back(rex::ui::guide::Toggle(name, [name] {
+        std::lock_guard lock(mutex); return selected == name;
+      }, [name](bool on) {
+        std::lock_guard lock(mutex);
+        const std::string next = on ? name : (selected == name ? "" : selected);
+        if (next == selected) return;
+        if (!Save(next)) return;
+        pending_change = true;
+        status = "Change saved; restart map to apply";
+        dirty = true;
+        rex::ui::guide::LogChange(name, on ? "On" : "Off");
+      }, "GSC mod. Only one mod can be enabled at a time. Changes apply after Restart Map."));
+    }
+    items.push_back(rex::ui::guide::Action("Restart Map", [] {
+      std::lock_guard lock(mutex); map_restart = true; pending_change = false;
+    }, "Reload the current map with the saved mod selection."));
+    items.push_back(rex::ui::guide::Action("Open mods folder", [] {
+      const auto folder = Root();
+      std::error_code ec;
+      std::filesystem::create_directories(folder, ec);
+      const std::vector<std::string> args{folder.string()};
+      auto result = rex::platform::Relaunch("/usr/bin/open", args);
+      if (!result) REXLOG_WARN("[scripts] could not open mods folder {}: {}", folder.string(), result.error().message);
+      else REXLOG_INFO("[scripts] opened mods folder {}", folder.string());
+    }, Root().string()));
+    return items;
+  });
 }
 void Configured(std::string_view mod) {
   std::lock_guard lock(mutex);
@@ -279,10 +320,17 @@ void Publish(PPCContext& ctx, uint8_t* base) {
 void EveryFrame(PPCContext& ctx, uint8_t* base) {
   Publish(ctx, base);
   bool do_restart;
+  bool do_map_restart;
   {
     std::lock_guard lock(mutex);
     do_restart = restart;
     restart = false;
+    do_map_restart = map_restart;
+    map_restart = false;
+  }
+  if (do_map_restart) {
+    REXLOG_INFO("[scripts] restarting map to apply saved selection");
+    autoexec::ExecuteCommands(ctx, base, "map_restart");
   }
   if (do_restart) {
     REXLOG_INFO("[scripts] applying saved script selection through a clean restart");

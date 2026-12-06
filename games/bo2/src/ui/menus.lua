@@ -161,8 +161,6 @@ table.insert(RoundChoices, "255")
 local ExtrasPages = {
   main = {
     title = "EXTRAS",
-    {label = "SCRIPT LOADER", hint = "Choose or unload a script mod.",
-     page = "scripts"},
     {label = "DEFAULT GAMEMODE", hint = "Choose the mode opened at launch.",
      setting = "default_mode", choices = {"CAMPAIGN", "MULTIPLAYER", "ZOMBIES"}, where = "home", modes = true},
     {label = "EDIT USERNAME", hint = "Change your player name.", action = "edit_name",
@@ -208,7 +206,7 @@ local ExtrasHint = "Script loader, start mode, username and debug actions."
 -- The pages, in a list: the game's HavokScript pairs() saw no keys in ExtrasPages (observed: a pairs loop over it never
 -- ran), so tables are only walked with ipairs over lists.
 -- Every page of ExtrasPages must be here: only these become menus (state.pageBuilders), so a page left out never opens.
-local PageNames = {"main", "scripts", "script_targets", "script_issues", "debug", "purge"}
+local PageNames = {"main", "debug", "purge"}
 
 -- What an item looks like on this map: false to leave it out, else its label and hint.
 local function OnThisMap(item, controller)
@@ -254,9 +252,6 @@ end
 end)()
 
 local Actions = {
-  scripts_load = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_load") end,
-  scripts_unload = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_unload") end,
-  scripts_refresh = function(controller) Engine.ExecNow(controller, "bo2zm_scripts_refresh") end,
   edit_name = function(controller)
     Engine.ExecNow(controller, "bo2zm_edit_name")
   end,
@@ -725,21 +720,6 @@ local function CreatePage(controller, page)
     elseif item.section then
       AddHeading(list, item.section)
       headings = headings + 1
-    elseif item.textDvar then
-      element = list:addDvarLeftRightSelector(controller, item.label, "bo2zm_scripts_text_ui", item.hint)
-      AddChoices(menu, element, controller, {setting = "scripts_text", choices = {""}, status = true})
-      element.refreshChoice = function(self)
-        local text = UIExpression.DvarString(nil, item.textDvar) or ""
-        if text ~= self.bo2zmText then
-          self.bo2zmText = text
-          self:clearChoices()
-          self:addChoice(controller, text, 0, nil, function() end)
-          CoD.LeftRightSelector.SetCurrentChoice(self, 1)
-          self:updateChoice(false)
-        end
-      end
-      element:refreshChoice()
-      ApplyStatus(element, {status = true})
     elseif item.page or item.action then
       if item.nameHint then
         hint = "Now: " .. UIExpression.DvarString(nil, "bo2zm_name_ui") .. ". " .. hint
@@ -820,70 +800,6 @@ end
 
 local function PageBuilder(page)
   return function(controller)
-    if page == "scripts" then
-      Engine.ExecNow(controller, "bo2zm_scripts_refresh")
-      local choices = {"NONE"}
-      local count = math.min(32, math.max(0, UIExpression.DvarInt(nil, "bo2zm_scripts_count_ui") or 0))
-      for i = 0, count - 1 do
-        table.insert(choices, UIExpression.DvarString(nil, "bo2zm_script_" .. i .. "_name_ui"))
-      end
-      ExtrasPages.scripts = {
-        title = "SCRIPT LOADER", parent = "main",
-        {label = "SELECT MOD", setting = "script_pick", choices = choices,
-         hint = state.campaign() and "Campaign scripts are not supported yet. This page manages the next Zombies launch."
-             or "Folders in scripts/ beside the executable. Flat and nested layouts work. Only mods for this gamemode appear."},
-        {label = "ACTIVE MOD", textDvar = "bo2zm_scripts_active_ui"},
-        {label = "STATUS", textDvar = "bo2zm_scripts_status_ui"},
-        {label = "PATH SOURCE", textDvar = "bo2zm_scripts_route_ui"},
-        {label = "BASE PATH", textDvar = "bo2zm_scripts_base_ui"},
-        {label = "SCAN RESULT", textDvar = "bo2zm_scripts_scan_ui"},
-        {label = "CHECK RESULT", textDvar = "bo2zm_scripts_preview_ui"},
-        {label = "CHECK SCRIPTS", page = "script_targets",
-         hint = "Validate exact targets without loading. INTERNAL uses stored names. FILES requires base: / keeps the full hierarchy; a folder prefixes every script."},
-        {label = "SETUP ISSUES", page = "script_issues",
-         hint = "Missing or invalid mod.ini: view each folder and reason. Valid folders for another gamemode are not setup issues."},
-        {label = state.campaign() and "ENABLE FOR ZOMBIES" or "LOAD SELECTED + RESTART", action = "scripts_load",
-         hint = state.campaign() and "Saves the selected mod for the next Zombies launch. Loading in Zombies ends the current match."
-             or "Saves this mode's selected mod. A change restarts the game and ends the current match."},
-        {label = state.campaign() and "DISABLE SCRIPTS" or "UNLOAD ALL + RESTART", action = "scripts_unload",
-         hint = "Keeps the files and disables this mode's scripts. A restart clears the mod's threads, HUD and effects."},
-        {label = "REFRESH LIST", action = "scripts_refresh", refreshPage = "scripts",
-         hint = "Read the mod folders again."},
-      }
-    elseif page == "script_targets" then
-      -- Checking is synchronous: read the resolved paths only after the manager has validated them.
-      Engine.ExecNow(controller, "bo2zm_scripts_check")
-      local items = {
-        title = "SCRIPT TARGETS", parent = "scripts",
-        {label = "CHECK RESULT", textDvar = "bo2zm_scripts_preview_ui"},
-        {label = "CHECK SCRIPTS", page = "script_targets",
-         hint = "Check again without loading. Flat and nested layouts work. Press A on a script to view its full source and target."},
-      }
-      local count = math.min(32, math.max(0, UIExpression.DvarInt(nil, "bo2zm_scripts_target_count_ui") or 0))
-      for i = 0, count - 1 do
-        local source = UIExpression.DvarString(nil, "bo2zm_scripts_source_" .. i .. "_ui") or ""
-        local target = UIExpression.DvarString(nil, "bo2zm_scripts_target_" .. i .. "_ui") or ""
-        table.insert(items, {label = "SCRIPT " .. (i + 1), action = "message",
-          hint = source .. " => " .. target .. ". Press A for details. Checking does not load scripts.",
-          message = "SOURCE\n" .. source .. "\n=> REPLACEMENT TARGET\n" .. target})
-      end
-      ExtrasPages.script_targets = items
-    elseif page == "script_issues" then
-      Engine.ExecNow(controller, "bo2zm_scripts_refresh")
-      local items = {
-        title = "SETUP ISSUES", parent = "scripts",
-        {label = "SCAN RESULT", textDvar = "bo2zm_scripts_scan_ui"},
-        {label = "REFRESH LIST", page = "script_issues",
-         hint = "Scan again for missing or invalid mod.ini files. Valid folders for another gamemode are not setup issues."},
-      }
-      local count = math.min(32, math.max(0, UIExpression.DvarInt(nil, "bo2zm_scripts_issue_count_ui") or 0))
-      for i = 0, count - 1 do
-        local issue = UIExpression.DvarString(nil, "bo2zm_scripts_issue_" .. i .. "_ui") or ""
-        table.insert(items, {label = "ISSUE " .. (i + 1), action = "message",
-          hint = issue .. ". Press A for details.", message = issue})
-      end
-      ExtrasPages.script_issues = items
-    end
     local menu = Safely(CreatePage, controller, page)
     if menu then
       return menu
@@ -896,8 +812,7 @@ end
 
 state.pageBuilders = {}  -- {menu name, builder} for each page
 for _, page in ipairs(PageNames) do
-  if state.zombies() or page == "main" or page == "scripts" or page == "script_targets" or page == "script_issues"
-      or page == "debug" or page == "purge" then
+  if state.zombies() or page == "main" or page == "debug" or page == "purge" then
     table.insert(state.pageBuilders, {PageMenuName(page), PageBuilder(page)})
   end
 end
@@ -905,7 +820,7 @@ end
 -- An EXTRAS button in a menu's button list. priority: where it goes (the list keeps its buttons in priority order,
 -- a new one after those with the same priority).
 local function AddExtrasButton(menu, priority)
-  local hint = state.zombies() and ExtrasHint or "Script loader, start mode, username and debug actions."
+  local hint = state.zombies() and ExtrasHint or "Start mode, username and debug actions."
   local button = menu.buttonList:addButton("EXTRAS", hint, priority)
   button:setActionEventName("bo2zm_open_extras")
   menu:registerEventHandler("bo2zm_open_extras", Protect(function(self, event)
