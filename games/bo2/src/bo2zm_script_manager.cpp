@@ -5,6 +5,7 @@
 #include "bo2zm_mode.h"
 #include "bo2zm_settings.h"
 
+#include <algorithm>
 #include <mutex>
 #include <vector>
 #include <rex/cvar.h>
@@ -26,7 +27,7 @@ namespace bo2zm::scripts {
 namespace {
 std::mutex mutex;
 std::vector<std::string> mods;
-std::string selected, configured, status = "Disabled";
+std::string selected, configured, missing, status = "Disabled";
 bool map_restart = false, pending_change = false;
 
 gsc::ScriptMode TargetMode() {
@@ -50,6 +51,8 @@ std::string Clean(std::string_view text, size_t limit = 180) {
   return result;
 }
 
+bool Save(std::string_view mod);
+
 void Refresh() {
   std::vector<std::string> found;
   try { found = gsc::ListMods(Root(), TargetMode()); }
@@ -61,6 +64,16 @@ void Refresh() {
   }
   std::lock_guard lock(mutex);
   mods = std::move(found);
+  if (!missing.empty() && std::find(mods.begin(), mods.end(), missing) != mods.end()) missing.clear();
+  if (!selected.empty() && std::find(mods.begin(), mods.end(), selected) == mods.end()) {
+    missing = selected;
+    if (Save("")) {
+      pending_change = true;
+      status = "Missing mod " + missing + "; restart map to disable";
+    } else {
+      status = "Missing mod " + missing + "; could not clear selection";
+    }
+  }
 }
 
 bool Save(std::string_view mod) {
@@ -101,8 +114,14 @@ void Boot() {
       available = mods;
       items.push_back(rex::ui::guide::Info("Status", [] {
         std::lock_guard lock(mutex);
-        return pending_change ? std::string("Restart map to apply") : status;
+        return status;
       }));
+      if (!missing.empty()) {
+        const auto label = "Missing mod: " + missing;
+        items.push_back(rex::ui::guide::Info(label, [] {
+          return std::string("Removed from disk; selection cleared. Restart map to apply.");
+        }));
+      }
     }
     for (const auto& name : available) {
       items.push_back(rex::ui::guide::Toggle(name, [name] {
@@ -112,6 +131,7 @@ void Boot() {
         const std::string next = on ? name : (selected == name ? "" : selected);
         if (next == selected) return;
         if (!Save(next)) return;
+        missing.clear();
         pending_change = true;
         status = "Restart map to apply";
         rex::ui::guide::LogChange(name, on ? "On" : "Off");
@@ -123,6 +143,7 @@ void Boot() {
       if (!on) return;
       std::lock_guard lock(mutex);
       if (selected.empty() || !Save("")) return;
+      missing.clear();
       pending_change = true;
       status = "Restart map to apply";
       rex::ui::guide::LogChange("Mods", "Off");
@@ -142,9 +163,10 @@ void Boot() {
       auto result = rex::platform::Relaunch("/usr/bin/open", args);
       if (!result) REXLOG_WARN("[scripts] could not open mods folder {}: {}", folder.string(), result.error().message);
       else REXLOG_INFO("[scripts] opened mods folder {}", folder.string());
+      Refresh();
     }, Root().string()));
     return items;
-  });
+  }, Refresh);
 }
 void Configured(std::string_view mod) {
   std::lock_guard lock(mutex);
