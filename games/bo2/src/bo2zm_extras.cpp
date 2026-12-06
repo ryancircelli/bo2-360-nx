@@ -818,9 +818,6 @@ void bo2zm::extras::EveryFrame(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-
-}  // namespace
-
 void bo2zm::extras::RegisterSettingsBridge() {
   RegisterGuideSettingsBridge();
 }
