@@ -84,24 +84,38 @@ if [ -z "$portoff" ] && [ -z "${REX_NET_SYSTEM_PORT_OFFSET:-}" ] && [[ " ${envs[
   echo "port offset $port_offset (UDP $((port_offset + 1000)), $((port_offset + 1001)))"
 fi
 
+# Resolve app identity from its bundle metadata; the executable name is not a game-name contract.
+if [ -n "$exe" ]; then
+  exedir="$(dirname "$exe")"
+  app_exe="$exe"
+else
+  exedir="$app/Contents/MacOS"
+  plist="$app/Contents/Info.plist"
+  app_exe_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist" 2>/dev/null)" || {
+    echo "cannot read CFBundleExecutable from $plist" >&2; exit 2;
+  }
+  [ -n "$app_exe_name" ] || { echo "CFBundleExecutable is empty in $plist" >&2; exit 2; }
+  app_exe="$exedir/$app_exe_name"
+  [ -x "$app_exe" ] || { echo "app executable is missing or not executable: $app_exe" >&2; exit 2; }
+fi
 # ---- stop leftovers ----
-pat="${app:-$exe}"; pat="$(cd "$(dirname "$pat")" && pwd)/$(basename "$pat")"; [ -n "$app" ] && pat="$pat/Contents/MacOS/bo2zm"
+pat="${app_exe:-$exe}"; pat="$(cd "$(dirname "$pat")" && pwd)/$(basename "$pat")"
 # PIDs whose command is exactly the game binary (never kill by name or pattern).
 game_pids() { local p c; for p in $(pgrep -f "$pat" 2>/dev/null); do c="$(ps -o command= -p "$p" 2>/dev/null)"; { [ "$c" = "$pat" ] || [[ "$c" == "$pat "* ]]; } && echo "$p"; done; }
 kill_game() { local sig="$1" p; for p in $(game_pids); do kill "$sig" "$p" 2>/dev/null; done; }
 if [ -n "$(game_pids)" ]; then echo "stopping a leftover instance"; kill_game -TERM; sleep 2; kill_game -KILL; fi
 
 # the game writes captures/ next to the executable (bo2zm_capture_every_s); start clean, collect afterwards
-exedir="$([ -n "$exe" ] && dirname "$exe" || echo "$app/Contents/MacOS")"; rm -rf "$exedir/captures"
+rm -rf "$exedir/captures"
 # ---- launch ----
 echo "route $rname, ${duration}s, out $out"
 start=$(date +%s)
 if [ -n "$app" ] && [ "$useopen" = 1 ]; then
   oargs=(); for e in "${fullenv[@]}"; do oargs+=(--env "$e"); done
   open -g -j -n "${oargs[@]}" "$app" || { echo "open failed" >&2; exit 2; }
-  sleep 3; pid="$(pgrep -f "$app/Contents/MacOS/bo2zm" | head -1)"
+  sleep 3; pid="$(pgrep -f "$pat" | head -1)"
 elif [ -n "$app" ]; then
-  env "${fullenv[@]}" "$app/Contents/MacOS/Black Ops II" >"$out/stdout.txt" 2>&1 & pid=$!
+  env "${fullenv[@]}" "$app_exe" >"$out/stdout.txt" 2>&1 & pid=$!
 else
   args=(); [ -n "$data" ] && args=(--game_data_root="$data/game" --update_data_root="$data/update")
   env "${fullenv[@]}" "$exe" ${args[@]+"${args[@]}"} --user_data_root="$out/support" --log_file="$out/logs/bo2zm.log" >"$out/stdout.txt" 2>&1 & pid=$!
